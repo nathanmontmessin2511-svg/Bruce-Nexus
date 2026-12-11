@@ -5,6 +5,7 @@
 #include "core/mykeyboard.h"
 #include "core/scrollableTextArea.h"
 #include "core/utils.h"
+#include "core/settings.h"
 #include "modules/others/mic.h"
 #include <Preferences.h>
 #include <WiFi.h>
