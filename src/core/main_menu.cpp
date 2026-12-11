@@ -28,6 +28,7 @@ MainMenu::MainMenu() {
 #endif
         &othersMenu,
         &configMenu,
+        &nexusMenu,
     };
 
     _totalItems = _menuItems.size();

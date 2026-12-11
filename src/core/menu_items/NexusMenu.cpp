@@ -1,0 +1,72 @@
+#include "NexusMenu.h"
+#include "core/led_control.h"
+#include "core/scrollableTextArea.h"
+#include <WiFi.h>
+
+namespace {
+#ifdef HAS_RGB_LED
+void applyPreset(uint32_t color, int effect) {
+    ledEffects(false);
+    bruceConfig.setLedColor(color);
+    bruceConfig.setLedEffect(effect);
+    ledSetup();
+}
+void rgbStudio() {
+    while (true) {
+        std::vector<Option> entries = {
+#if defined(BRUCE_LED_MASTER_TOGGLE)
+            {String("RGB: ") + (bruceConfig.ledEnabled ? "ON" : "OFF"), []() {
+                bruceConfig.setLedEnabled(bruceConfig.ledEnabled ? 0 : 1);
+                beginLed();
+            }},
+#endif
+            {"Nexus blue", []() { applyPreset(0x008CFF, LED_EFFECT_SOLID); }},
+            {"Cyber purple", []() { applyPreset(0x9C36FF, LED_EFFECT_SOLID); }},
+            {"Ice cyan", []() { applyPreset(0x00E8FF, LED_EFFECT_SOLID); }},
+            {"Amber pulse", []() { applyPreset(0xFF9500, LED_COLOR_BREATHE); }},
+            {"Rainbow", []() { applyPreset(0xFFFFFF, LED_EFFECT_RAINBOW_CHASE); }},
+            {"Lights off", []() { applyPreset(0x000000, LED_EFFECT_SOLID); }},
+            {"Color settings", []() { beginLed(); setLedColorConfig(); }},
+            {"Brightness", []() { beginLed(); setLedBrightnessConfig(); }},
+            {"Animation", []() { beginLed(); setLedEffectConfig(); }},
+            {"Speed", []() { setLedEffectSpeedConfig(); }},
+            {"Back", []() {}}
+        };
+        int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS RGB");
+        if (i < 0 || i == static_cast<int>(entries.size()) - 1) return;
+    }
+}
+#endif
+void statusMenu() {
+    String message = "NEXUS 0.1\n";
+    message += WiFi.status() == WL_CONNECTED ? "WiFi: connected\n" : "WiFi: offline\n";
+    message += "AI: not configured\nPIN: not implemented";
+    ScrollableTextArea view("NEXUS STATUS");
+    view.fromString(message);
+    view.show(true);
+}
+}
+void NexusMenu::optionsMenu() {
+    while (true) {
+        std::vector<Option> entries = {
+#ifdef HAS_RGB_LED
+            {"RGB Studio", rgbStudio},
+#endif
+            {"System status", statusMenu},
+            {"Back", []() {}}
+        };
+        int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS");
+        if (i < 0 || i == static_cast<int>(entries.size()) - 1) return;
+    }
+}
+void NexusMenu::drawIcon(float scale) {
+    int r = static_cast<int>(28 * scale);
+    if (r < 3) r = 3;
+    int x = iconCenterX, y = iconCenterY, d = r / 2;
+    uint16_t color = bruceConfig.priColor;
+    tft.drawCircle(x, y, r, color);
+    tft.drawCircle(x, y, r-2, color);
+    tft.drawLine(x-d, y+d, x-d, y-d, color);
+    tft.drawLine(x-d, y-d, x+d, y+d, color);
+    tft.drawLine(x+d, y+d, x+d, y-d, color);
+}

@@ -6,6 +6,7 @@
 #include "menu_items/BleMenu.h"
 #include "menu_items/ClockMenu.h"
 #include "menu_items/ConfigMenu.h"
+#include "menu_items/NexusMenu.h"
 #include "menu_items/ConnectMenu.h"
 #include "menu_items/EthernetMenu.h"
 #include "menu_items/FMMenu.h"
@@ -25,6 +26,7 @@ public:
     BleMenu bleMenu;
     ClockMenu clockMenu;
     ConfigMenu configMenu;
+    NexusMenu nexusMenu;
     FileMenu fileMenu;
     GpsMenu gpsMenu;
     IRMenu irMenu;
