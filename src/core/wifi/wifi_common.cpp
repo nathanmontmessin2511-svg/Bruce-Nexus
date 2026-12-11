@@ -294,7 +294,7 @@ bool wifiConnectMenu(wifi_mode_t mode) {
 }
 
 void wifiConnectTask(void *pvParameters) {
-    if (WiFi.isConnected()) return;
+    if (WiFi.isConnected()) { vTaskDelete(NULL); return; }
 
     if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
         stopBLEStack();
@@ -320,7 +320,7 @@ void wifiConnectTask(void *pvParameters) {
     String ssid;
     String pwd;
 
-    for (int i = 0; i < nets; i++) {
+    for (int i = 0; i < nets && !WiFi.isConnected(); i++) {
         ssid = WiFi.SSID(i);
         pwd = bruceConfig.getWifiPassword(ssid);
         // An empty password only means "unknown network" for secured APs: known open
@@ -347,6 +347,7 @@ void wifiConnectTask(void *pvParameters) {
         }
     }
     WiFi.scanDelete();
+    // Avoid switching away from a successfully connected known network.
 
     vTaskDelete(NULL);
     return;

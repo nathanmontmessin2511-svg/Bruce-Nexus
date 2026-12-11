@@ -3,6 +3,7 @@
 #include "core/display.h"
 #include "core/utils.h"
 #include "core/nexus_runtime.h"
+#include "core/nexus_apps.h"
 #include <globals.h>
 #ifdef HAS_RGB_LED
 #define FASTLED_RMT_BUILTIN_DRIVER 1  // Use the ESP32 RMT built-in driver
@@ -127,6 +128,13 @@ void ledEffectTask(void *pvParameters) {
         // NEXUS uses the existing renderer, never a second FastLED controller.
         // Leave Bruce's interactive color preview and explicit LED-off setting alone.
         if (!isPreviewLed && bruceConfig.ledBright > 0) {
+            if (nexusSoundAlertActive()) {
+                // Short, fast red pulses, bounded to 2.5 seconds per event.
+                fill_solid(leds, LED_COUNT, now % 360 < 180 ? CRGB::Red : CRGB::Black);
+                FastLED.show();
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
             if (nexusBatteryEnabled()) {
                 if (firstBatteryRead || now - lastBatteryRead >= 5000) {
                     battery = getBattery(); // zero = no valid reading in Bruce
@@ -838,7 +846,7 @@ void ledSetup() {
     }
 #endif
 
-    if (nexusIsLocked() || nexusBatteryEnabled() || nexusAiLedEnabled() ||
+    if (nexusIsLocked() || nexusBatteryEnabled() || nexusAiLedEnabled() || nexusSoundAlertActive() ||
         bruceConfig.ledEffect > LED_EFFECT_SOLID) {
         ledEffects(true);
     } else {

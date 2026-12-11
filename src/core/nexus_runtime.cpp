@@ -1,4 +1,5 @@
 #include "nexus_runtime.h"
+#include "nexus_apps.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/scrollableTextArea.h"
@@ -75,10 +76,79 @@ bool matchesPin(const String &pin) {
     for (unsigned i = 0; i < 64; ++i) difference |= digest[i] ^ expected[i];
     return difference == 0;
 }
+String encoderPin(const char *subtitle) {
+#ifndef HAS_ENCODER
+    return num_keyboard("", 4, subtitle, true);
+#else
+    int digits[4] = {0,0,0,0};
+    int pos = 0;
+    drainRotarySteps();
+    check(SelPress); check(EscPress); check(NextPress); check(PrevPress);
+    bool redraw = true;
+    uint32_t lastClick = millis();
+    const uint16_t bg = 0x0862, accent = 0xF9E7, muted = 0x52AA;
+    while (true) {
+        if (redraw) {
+            wakeUpScreen();
+            tft.fillScreen(bg);
+            int w = tftWidth, h = tftHeight;
+            int box = min(43, (w-35)/4), gap = 8;
+            int left = (w-4*box-3*gap)/2, top = h/2-box/2+5;
+            tft.setTextColor(accent,bg);
+            tft.setTextSize(2);
+            tft.drawCentreString("NEXUS LOCK",w/2,7,1);
+            tft.setTextSize(1);
+            tft.setTextColor(TFT_WHITE,bg);
+            tft.drawCentreString(subtitle,w/2,30,1);
+            for (int i=0;i<4;i++) {
+                int x=left+i*(box+gap);
+                uint16_t line=i==pos?accent:muted;
+                tft.fillRoundRect(x,top,box,box,6,0x1904);
+                tft.drawRoundRect(x,top,box,box,6,line);
+                if (i==pos) tft.drawRoundRect(x+1,top+1,box-2,box-2,5,line);
+                if (i<pos) tft.fillCircle(x+box/2,top+box/2,4,TFT_WHITE);
+                else if (i==pos) {
+                    tft.setTextColor(TFT_WHITE,0x1904);
+                    tft.setTextSize(3);
+                    tft.drawCentreString(String(digits[i]),x+box/2,top+(box-24)/2,1);
+                }
+            }
+            tft.setTextSize(1);
+            tft.setTextColor(TFT_WHITE,bg);
+            tft.drawCentreString("Rotate: digit  |  Click: next",w/2,h-23,1);
+            tft.drawCentreString("Back: previous",w/2,h-11,1);
+            redraw = false;
+        }
+        int32_t steps=drainRotarySteps();
+        if (steps) {
+            check(NextPress);check(PrevPress);
+            digits[pos]=(digits[pos]+(int)(steps%10)+10)%10;
+            redraw=true;
+        } else if (check(NextPress)) { digits[pos]=(digits[pos]+1)%10; redraw=true; }
+        else if (check(PrevPress)) { digits[pos]=(digits[pos]+9)%10; redraw=true; }
+        if (check(EscPress)) {
+            if (pos==0) return String((char)27);
+            --pos; digits[pos]=0; redraw=true;
+        }
+        if (check(SelPress) && millis()-lastClick>220) {
+            lastClick=millis();
+            if (++pos==4) {
+                String result="";
+                for (int i=0;i<4;i++) result+=char('0'+digits[i]);
+                return result;
+            }
+            digits[pos]=0;
+            redraw=true;
+        }
+        delay(15);
+    }
+#endif
+}
+
 bool choosePin() {
-    String pin = num_keyboard("", 4, "Choose 4-digit PIN", true);
+    String pin = encoderPin("Choose 4-digit PIN");
     if (!validPin(pin)) return false;
-    if (num_keyboard("", 4, "Confirm PIN", true) != pin) {
+    if (encoderPin("Confirm PIN") != pin) {
         displayWarning("PINs do not match", true);
         return false;
     }
@@ -100,7 +170,7 @@ void restartLedRenderer() {
 #endif
 }
 void changePin() {
-    if (!pinRecord.isEmpty() && !matchesPin(num_keyboard("", 4, "Current PIN", true))) {
+    if (!pinRecord.isEmpty() && !matchesPin(encoderPin("Current PIN"))) {
         displayError("Incorrect PIN", true);
         return;
     }
@@ -108,7 +178,7 @@ void changePin() {
 }
 void disablePin() {
     if (pinRecord.isEmpty()) return;
-    if (!matchesPin(num_keyboard("", 4, "Current PIN", true))) {
+    if (!matchesPin(encoderPin("Current PIN"))) {
         displayError("Incorrect PIN", true);
         return;
     }
@@ -247,7 +317,7 @@ void nexusBootGate() {
     unsigned attempts = 0;
     while (true) {
         locked.store(true);
-        if (matchesPin(num_keyboard("", 4, "NEXUS LOCK - enter PIN", true))) break;
+        if (matchesPin(encoderPin("ENTER SECURITY PIN"))) break;
         displayError("PIN incorrect", false);
         ++attempts;
         delay(attempts >= 5 ? 5000 : 1200);
@@ -312,6 +382,8 @@ void nexusAiMenu() {
             {"Ask a question", enterQuestion},
             {"Read latest reply", readReply},
             {"LED animation demo", aiLedDemo},
+            {"Local commands", nexusLocalCommandMenu},
+            {"AI action engine", nexusActionMenu},
             {"Back", [](){}}
         };
         int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS AI");
@@ -361,6 +433,10 @@ void nexusSettingsMenu() {
                 if (!next.isEmpty() && !(next.length() == 1 && next[0] == 27) &&
                     persistString("wake_phrase", next)) wakePhrase = next;
             }},
+            {String("Known WiFi at boot: ") + (bruceConfig.wifiAtStartup ? "ON" : "OFF"), [](){
+                bruceConfig.setWifiAtStartup(!bruceConfig.wifiAtStartup);
+            }},
+            {"Sound warning settings", nexusSoundSettings},
             {"Back", [](){}}
         };
         int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS Settings");
