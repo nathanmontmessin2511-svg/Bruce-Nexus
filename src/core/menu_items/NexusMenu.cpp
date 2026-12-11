@@ -1,4 +1,5 @@
 #include "NexusMenu.h"
+#include "core/nexus_runtime.h"
 #include "core/led_control.h"
 #include "core/scrollableTextArea.h"
 #include <WiFi.h>
@@ -38,9 +39,10 @@ void rgbStudio() {
 }
 #endif
 void statusMenu() {
-    String message = "NEXUS 0.1\n";
+    String message = "NEXUS 0.2\n";
     message += WiFi.status() == WL_CONNECTED ? "WiFi: connected\n" : "WiFi: offline\n";
-    message += "AI: not configured\nPIN: not implemented";
+    message += nexusAiReady() ? "AI: backend attached\n" : "AI: no backend yet\n";
+    message += nexusPinConfigured() ? "Boot PIN: enabled" : "Boot PIN: not set";
     ScrollableTextArea view("NEXUS STATUS");
     view.fromString(message);
     view.show(true);
@@ -52,6 +54,8 @@ void NexusMenu::optionsMenu() {
 #ifdef HAS_RGB_LED
             {"RGB Studio", rgbStudio},
 #endif
+            {"NEXUS AI", nexusAiMenu},
+            {"NEXUS Settings", nexusSettingsMenu},
             {"System status", statusMenu},
             {"Back", []() {}}
         };

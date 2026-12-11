@@ -1,4 +1,5 @@
 #include "core/main_menu.h"
+#include "core/nexus_runtime.h"
 #include <globals.h>
 
 #include "core/bus_HAL.h"
@@ -509,6 +510,9 @@ void setup() {
     RAM_LOG("after-storage"); // bruceConfig/bruceConfigPins loaded from FS
     begin_tft();
     init_clock();
+#if !defined(USE_DUMMY_TFT)
+    nexusInit();
+#endif
     init_led();
     RAM_LOG("after-tft-clock-led");
 
@@ -553,6 +557,7 @@ void setup() {
     );
     _late_setup_gpio();
 #if !defined(USE_DUMMY_TFT)
+    nexusBootGate();
     bruceConfig.openThemeFile(bruceConfig.themeFS(), bruceConfig.themePath, false);
     if (!bruceConfig.instantBoot) {
         boot_screen_anim();

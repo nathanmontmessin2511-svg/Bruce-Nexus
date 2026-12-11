@@ -1,0 +1,369 @@
+#include "nexus_runtime.h"
+#include "core/display.h"
+#include "core/mykeyboard.h"
+#include "core/scrollableTextArea.h"
+#include "core/led_control.h"
+#include <Preferences.h>
+#include <WiFi.h>
+#include <atomic>
+#include <cstring>
+#include <cstdio>
+#include <esp_random.h>
+#include <mbedtls/sha256.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+
+namespace {
+std::atomic<bool> locked{false}, batteryEnabled{true}, aiLedEnabled{true}, bluePalette{false};
+std::atomic<int> batteryThreshold{35};
+std::atomic<NexusAiState> aiState{NexusAiState::Idle};
+std::atomic<bool> backendReady{false};
+QueueHandle_t requests = nullptr, replies = nullptr;
+struct Request { char text[257]; };
+struct Reply { char text[769]; };
+String pinRecord;
+bool firstSetup = false;
+bool storageOK = false;
+bool background = false;
+bool wakeEnabled = false;
+String wakePhrase = "Hey Nexus";
+
+bool persistBool(const char *key, bool value) {
+    Preferences p;
+    if (!p.begin("nexus", false)) return false;
+    bool ok = p.putBool(key, value) != 0;
+    p.end();
+    return ok;
+}
+bool persistInt(const char *key, int value) {
+    Preferences p;
+    if (!p.begin("nexus", false)) return false;
+    bool ok = p.putInt(key, value) != 0;
+    p.end();
+    return ok;
+}
+bool persistString(const char *key, const String &value) {
+    Preferences p;
+    if (!p.begin("nexus", false)) return false;
+    // Empty values are stored separately via remove().
+    bool ok = value.isEmpty() ? (p.remove(key) || !p.isKey(key)) : p.putString(key, value) > 0;
+    p.end();
+    return ok;
+}
+bool validPin(const String &pin) {
+    if (pin.length() != 4) return false;
+    for (unsigned i = 0; i < 4; ++i) if (pin[i] < '0' || pin[i] > '9') return false;
+    return true;
+}
+String pinDigest(const String &salt, const String &pin) {
+    String material = salt + ":" + pin;
+    unsigned char hash[32];
+    if (mbedtls_sha256(reinterpret_cast<const unsigned char *>(material.c_str()),
+                      material.length(), hash, 0) != 0) return "";
+    char hex[65];
+    for (unsigned i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", (unsigned)hash[i]);
+    return String(hex);
+}
+bool matchesPin(const String &pin) {
+    if (!validPin(pin)) return false;
+    int split = pinRecord.indexOf(':');
+    if (split <= 0) return false;
+    String digest = pinDigest(pinRecord.substring(0, split), pin);
+    String expected = pinRecord.substring(split + 1);
+    if (digest.length() != 64 || expected.length() != 64) return false;
+    unsigned char difference = 0;
+    for (unsigned i = 0; i < 64; ++i) difference |= digest[i] ^ expected[i];
+    return difference == 0;
+}
+bool choosePin() {
+    String pin = num_keyboard("", 4, "Choose 4-digit PIN", true);
+    if (!validPin(pin)) return false;
+    if (num_keyboard("", 4, "Confirm PIN", true) != pin) {
+        displayWarning("PINs do not match", true);
+        return false;
+    }
+    char salt[17];
+    snprintf(salt, sizeof(salt), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    String digest = pinDigest(String(salt), pin);
+    if (digest.length() != 64) return false;
+    String record = String(salt) + ":" + digest;
+    if (!persistString("pin", record)) {
+        displayError("PIN not saved", true);
+        return false;
+    }
+    pinRecord = record;
+    return true;
+}
+void restartLedRenderer() {
+#ifdef HAS_RGB_LED
+    ledSetup();
+#endif
+}
+void changePin() {
+    if (!pinRecord.isEmpty() && !matchesPin(num_keyboard("", 4, "Current PIN", true))) {
+        displayError("Incorrect PIN", true);
+        return;
+    }
+    if (choosePin()) displayTextLine("Boot PIN saved", true);
+}
+void disablePin() {
+    if (pinRecord.isEmpty()) return;
+    if (!matchesPin(num_keyboard("", 4, "Current PIN", true))) {
+        displayError("Incorrect PIN", true);
+        return;
+    }
+    if (persistString("pin", "")) {
+        pinRecord = "";
+        displayTextLine("Boot PIN disabled", true);
+    } else displayError("Could not save setting", true);
+}
+void setThreshold(int value) {
+    if (persistInt("bat_pct", value)) batteryThreshold.store(value);
+}
+void thresholdMenu() {
+    std::vector<Option> entries = {
+        {"15%", [](){setThreshold(15);}},
+        {"25%", [](){setThreshold(25);}},
+        {"35% (default)", [](){setThreshold(35);}},
+        {"45%", [](){setThreshold(45);}},
+        {"Back", [](){}}
+    };
+    loopOptions(entries, MENU_TYPE_SUBMENU, "Battery threshold");
+}
+void previewAiLed(NexusAiState state) {
+    // Explicit visual demo only, never activates the microphone.
+    if (backendReady.load()) {
+        displayWarning("Disconnect backend before demo", true);
+        return;
+    }
+    aiState.store(state);
+    restartLedRenderer();
+    displayTextLine("LED preview - no audio", false);
+    delay(2400);
+    aiState.store(NexusAiState::Idle);
+}
+void aiLedDemo() {
+    std::vector<Option> entries = {
+        {"Listening", [](){previewAiLed(NexusAiState::Listening);}},
+        {"Thinking", [](){previewAiLed(NexusAiState::Thinking);}},
+        {"Speaking", [](){previewAiLed(NexusAiState::Speaking);}},
+        {"Reply", [](){previewAiLed(NexusAiState::Reply);}},
+        {"Back", [](){}}
+    };
+    loopOptions(entries, MENU_TYPE_SUBMENU, "AI LED demo");
+}
+void enterQuestion() {
+    if (!backendReady.load()) {
+        displayWarning("AI backend not installed", true);
+        return;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        displayWarning("Connect your WiFi first", true);
+        return;
+    }
+    if (aiState.load() != NexusAiState::Idle && aiState.load() != NexusAiState::Reply) {
+        displayWarning("Assistant busy", true);
+        return;
+    }
+    String prompt = keyboard("", 256, "Ask NEXUS");
+    if (prompt.isEmpty() || (prompt.length() == 1 && prompt[0] == 27)) return;
+    Request request{};
+    prompt.toCharArray(request.text, sizeof(request.text));
+    NexusAiState before = aiState.exchange(NexusAiState::Thinking);
+    if (xQueueSend(requests, &request, 0) != pdTRUE) {
+        aiState.store(before);
+        displayWarning("Request queue busy", true);
+        return;
+    }
+    displayTextLine("Question queued", true);
+}
+void readReply() {
+    Reply reply{};
+    if (!backendReady.load() || xQueueReceive(replies, &reply, 0) != pdTRUE) {
+        displayWarning("No new reply", true);
+        return;
+    }
+    // Existing Bruce text viewer is used by the assistant's foreground UI.
+    ScrollableTextArea view("NEXUS AI");
+    view.fromString(String(reply.text));
+    view.show(true);
+    if (aiState.load() == NexusAiState::Reply) aiState.store(NexusAiState::Idle);
+}
+}
+
+bool nexusIsLocked() { return locked.load(); }
+bool nexusPinConfigured() { return !pinRecord.isEmpty(); }
+bool nexusBatteryEnabled() { return batteryEnabled.load(); }
+int nexusBatteryThreshold() { return batteryThreshold.load(); }
+bool nexusAiLedEnabled() { return aiLedEnabled.load(); }
+bool nexusAiBluePalette() { return bluePalette.load(); }
+NexusAiState nexusLedAiState() { return aiState.load(); }
+
+void nexusInit() {
+    Preferences p;
+    storageOK = p.begin("nexus", false);
+    if (!storageOK) return;
+    batteryEnabled.store(p.getBool("bat_led", true));
+    int pct = p.getInt("bat_pct", 35);
+    batteryThreshold.store(pct >= 10 && pct <= 60 ? pct : 35);
+    aiLedEnabled.store(p.getBool("ai_led", true));
+    bluePalette.store(p.getBool("ai_blue", false));
+    background = p.getBool("ai_bg", false);
+    wakeEnabled = p.getBool("ai_wake", false);
+    wakePhrase = p.getString("wake_phrase", "Hey Nexus");
+    pinRecord = p.getString("pin", "");
+    firstSetup = !p.getBool("setup_done", false);
+    p.end();
+    locked.store(firstSetup || !pinRecord.isEmpty());
+}
+
+void nexusBootGate() {
+    if (!storageOK) {
+        displayWarning("NEXUS storage unavailable - PIN inactive", true);
+        return;
+    }
+    if (firstSetup) {
+#ifdef HAS_RGB_LED
+        // Default only on first NEXUS setup, then preserve user preferences.
+        bruceConfig.setLedColor(0x008CFF);
+        bruceConfig.setLedEffect(LED_COLOR_BREATHE);
+#endif
+        if (pinRecord.isEmpty()) {
+            displayTextLine("Create PIN; ESC skips setup", true);
+            choosePin();
+            // Cancel during first-time setup leaves boot protection disabled.
+            persistBool("setup_done", true);
+            firstSetup = false;
+            locked.store(false);
+            return;
+        }
+        persistBool("setup_done", true);
+        firstSetup = false;
+    }
+    if (pinRecord.isEmpty()) {
+        locked.store(false);
+        return;
+    }
+    unsigned attempts = 0;
+    while (true) {
+        locked.store(true);
+        if (matchesPin(num_keyboard("", 4, "NEXUS LOCK - enter PIN", true))) break;
+        displayError("PIN incorrect", false);
+        ++attempts;
+        delay(attempts >= 5 ? 5000 : 1200);
+    }
+    locked.store(false);
+}
+
+bool nexusAiAttach() {
+    // Call once, before starting the future worker. No worker exists in v0.2.
+    if (backendReady.load()) return true;
+    requests = xQueueCreate(1, sizeof(Request));
+    replies = xQueueCreate(1, sizeof(Reply));
+    if (!requests || !replies) {
+        if (requests) vQueueDelete(requests);
+        if (replies) vQueueDelete(replies);
+        requests = replies = nullptr;
+        return false;
+    }
+    backendReady.store(true);
+    return true;
+}
+bool nexusAiReady() { return backendReady.load(); }
+NexusAiConfig nexusAiReadConfig() {
+    // Backend should call when settings change, not from an audio ISR.
+    Preferences p;
+    if (!p.begin("nexus", true)) return {false, false, "Hey Nexus"};
+    NexusAiConfig config{p.getBool("ai_bg", false), p.getBool("ai_wake", false),
+                        p.getString("wake_phrase", "Hey Nexus")};
+    p.end();
+    if (nexusIsLocked()) {
+        config.background = false;
+        config.wakeEnabled = false;
+    }
+    if (!config.background) config.wakeEnabled = false;
+    return config;
+}
+bool nexusAiTakeRequest(char *output, size_t capacity) {
+    if (!backendReady.load() || nexusIsLocked() || !output || capacity < 257)
+        return false;
+    Request request{};
+    if (xQueueReceive(requests, &request, 0) != pdTRUE) return false;
+    memcpy(output, request.text, sizeof(request.text));
+    return true;
+}
+void nexusAiSetState(NexusAiState state) {
+    if (backendReady.load() && !nexusIsLocked()) aiState.store(state);
+}
+void nexusAiPublishReply(const char *text) {
+    if (!backendReady.load() || nexusIsLocked() || !text) return;
+    Reply reply{};
+    snprintf(reply.text, sizeof(reply.text), "%s", text);
+    xQueueOverwrite(replies, &reply);
+    aiState.store(NexusAiState::Reply);
+}
+
+void nexusAiMenu() {
+    while (true) {
+        std::vector<Option> entries = {
+            {backendReady.load() ? "Backend ready" : "Backend not installed", [](){
+                displayTextLine(backendReady.load() ? "Assistant connected" : "No AI model or voice engine yet", true);
+            }},
+            {"Ask a question", enterQuestion},
+            {"Read latest reply", readReply},
+            {"LED animation demo", aiLedDemo},
+            {"Back", [](){}}
+        };
+        int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS AI");
+        if (i < 0 || i == static_cast<int>(entries.size()) - 1) return;
+    }
+}
+void nexusSettingsMenu() {
+    while (true) {
+        std::vector<Option> entries = {
+            {String("Battery alert: ") + (batteryEnabled.load() ? "ON" : "OFF"), [](){
+                bool v = !batteryEnabled.load();
+                if (persistBool("bat_led", v)) batteryEnabled.store(v);
+                restartLedRenderer();
+            }},
+            {String("Battery threshold: ") + batteryThreshold.load() + "%", thresholdMenu},
+            {String("Boot PIN: ") + (pinRecord.isEmpty() ? "OFF" : "ON"), changePin},
+            {"Disable boot PIN", disablePin},
+            {String("AI LEDs: ") + (aiLedEnabled.load() ? "ON" : "OFF"), [](){
+                bool v = !aiLedEnabled.load();
+                if (persistBool("ai_led", v)) aiLedEnabled.store(v);
+                restartLedRenderer();
+            }},
+            {String("AI palette: ") + (bluePalette.load() ? "BLUE" : "MULTI"), [](){
+                bool v = !bluePalette.load();
+                if (persistBool("ai_blue", v)) bluePalette.store(v);
+            }},
+            {String("AI background: ") + (background ? "ON" : "OFF"), [](){
+                if (persistBool("ai_bg", !background)) background = !background;
+                if (!backendReady.load()) displayTextLine("Saved; backend required", true);
+            }},
+            {String("Wake phrase: ") + (wakeEnabled ? "ON" : "OFF"), [](){
+                if (!wakeEnabled) {
+                    displayWarning("Future mic listening: enable only with consent", true);
+                    std::vector<Option> confirm = {
+                        {"Enable future wake listening", [](){
+                            if (persistBool("ai_wake", true)) wakeEnabled = true;
+                        }},
+                        {"Cancel", [](){}}
+                    };
+                    loopOptions(confirm, MENU_TYPE_SUBMENU, "Microphone opt-in");
+                } else if (persistBool("ai_wake", false)) wakeEnabled = false;
+                if (!backendReady.load()) displayTextLine("Saved; voice engine required", true);
+            }},
+            {"Change wake phrase", [](){
+                String next = keyboard(wakePhrase, 48, "Wake phrase");
+                next.trim();
+                if (!next.isEmpty() && !(next.length() == 1 && next[0] == 27) &&
+                    persistString("wake_phrase", next)) wakePhrase = next;
+            }},
+            {"Back", [](){}}
+        };
+        int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS Settings");
+        if (i < 0 || i == static_cast<int>(entries.size()) - 1) return;
+    }
+}

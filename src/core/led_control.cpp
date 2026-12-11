@@ -2,6 +2,7 @@
 
 #include "core/display.h"
 #include "core/utils.h"
+#include "core/nexus_runtime.h"
 #include <globals.h>
 #ifdef HAS_RGB_LED
 #define FASTLED_RMT_BUILTIN_DRIVER 1  // Use the ESP32 RMT built-in driver
@@ -86,7 +87,28 @@ void ledEffectTask(void *pvParameters) {
     int currentLED = 0;
     int frame = 0;
     uint64_t start_time = esp_timer_get_time() / 1000;
+    int battery = 0;
+    uint32_t lastBatteryRead = 0;
+    bool firstBatteryRead = true;
+    bool lockBrightnessOverride = false;
     while (1) {
+        uint32_t now = millis();
+        if (nexusIsLocked()) {
+            FastLED.setBrightness(64);
+            lockBrightnessOverride = true;
+            fill_solid(leds, LED_COUNT, CRGB::Red);
+            FastLED.show();
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (lockBrightnessOverride) {
+            int value = bruceConfig.ledBright;
+#if defined(BRUCE_LED_MASTER_TOGGLE)
+            if (!bruceConfig.ledEnabled) value = 0;
+#endif
+            FastLED.setBrightness(255 * value / 100);
+            lockBrightnessOverride = false;
+        }
         CRGB baseColor = isPreviewLed ? previewLedColor : bruceConfig.ledColor;
         int ledEffect = isPreviewLed ? previewLedEffect : bruceConfig.ledEffect;
         int ledEffectSpeed = isPreviewLed ? previewLedEffectSpeed : bruceConfig.ledEffectSpeed;
@@ -101,6 +123,53 @@ void ledEffectTask(void *pvParameters) {
             continue;
         }
 #endif
+
+        // NEXUS uses the existing renderer, never a second FastLED controller.
+        // Leave Bruce's interactive color preview and explicit LED-off setting alone.
+        if (!isPreviewLed && bruceConfig.ledBright > 0) {
+            if (nexusBatteryEnabled()) {
+                if (firstBatteryRead || now - lastBatteryRead >= 5000) {
+                    battery = getBattery(); // zero = no valid reading in Bruce
+                    firstBatteryRead = false;
+                    lastBatteryRead = now;
+                }
+                int threshold = nexusBatteryThreshold();
+                if (battery > 0 && battery < threshold) {
+                    int green = 45 * battery / threshold;
+                    int red = 140 + 115 * (threshold - battery) / threshold;
+                    unsigned period = 650 + 1150 * battery / threshold;
+                    bool on = now % period < period / 2;
+                    fill_solid(leds, LED_COUNT, on ? CRGB(red, green, 0) : CRGB::Black);
+                    FastLED.show();
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                    continue;
+                }
+            }
+            NexusAiState ai = nexusLedAiState();
+            if (nexusAiLedEnabled() && ai != NexusAiState::Idle) {
+                bool single = nexusAiBluePalette();
+                CRGB color = CRGB(0, 130, 255);
+                if (!single) {
+                    if (ai == NexusAiState::Listening) color = CRGB(145, 30, 255);
+                    if (ai == NexusAiState::Thinking) color = CRGB(255, 125, 0);
+                    if (ai == NexusAiState::Speaking) color = CRGB(0, 220, 230);
+                    if (ai == NexusAiState::Reply) color = CRGB(0, 220, 100);
+                }
+                unsigned step = now / 125;
+                for (int i = 0; i < LED_COUNT; ++i) {
+                    unsigned phase = (step + i * 2) % 16;
+                    uint8_t level = 35 + (phase < 8 ? phase : 15 - phase) * 28;
+                    leds[i] = color;
+                    leds[i].nscale8_video(level);
+                }
+                FastLED.show();
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+        }
+        // Restore the selected normal color after a notification.
+        if (!isPreviewLed && ledEffect == LED_EFFECT_SOLID)
+            fill_solid(leds, LED_COUNT, baseColor);
 
         if (ledEffect == LED_EFFECT_COLOR_CYCLE || ledEffect == LED_EFFECT_COLOR_WHEEL) {
             short delayMs = 50;
@@ -760,7 +829,7 @@ void setLedEffectDirectionConfig() {
 
 void ledSetup() {
 #if defined(BRUCE_LED_MASTER_TOGGLE)
-    if (!bruceConfig.ledEnabled) {
+    if (!bruceConfig.ledEnabled && !nexusIsLocked()) {
         // Master off: kill any running effect task and blank the whole chain
         ledEffects(false);
         fill_solid(leds, LED_COUNT, CRGB::Black);
@@ -769,17 +838,19 @@ void ledSetup() {
     }
 #endif
 
-    if (bruceConfig.ledEffect == LED_EFFECT_SOLID) { ledEffects(false); }
-
-    if (bruceConfig.ledEffect > LED_EFFECT_SOLID) {
+    if (nexusIsLocked() || nexusBatteryEnabled() || nexusAiLedEnabled() ||
+        bruceConfig.ledEffect > LED_EFFECT_SOLID) {
         ledEffects(true);
-    } else setLedColor(bruceConfig.ledColor);
+    } else {
+        ledEffects(false);
+        setLedColor(bruceConfig.ledColor);
+    }
 }
 
 void ledEffects(bool enable) {
     if (enable) {
         if (ledEffectTaskHandle == NULL) {
-            xTaskCreate(ledEffectTask, "LedEffect", 2048, NULL, 1, &ledEffectTaskHandle);
+            xTaskCreate(ledEffectTask, "LedEffect", 4096, NULL, 1, &ledEffectTaskHandle);
         }
     } else {
         if (ledEffectTaskHandle != NULL) {
