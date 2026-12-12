@@ -563,6 +563,10 @@ void setup() {
         boot_screen_anim();
         startup_sound();
     }
+#ifdef HAS_RGB_LED
+    // Restore renderer if a startup peripheral temporarily stopped it.
+    ledSetup();
+#endif
     if (bruceConfig.wifiAtStartup) {
         log_i("Loading Wifi at Startup");
         xTaskCreate(

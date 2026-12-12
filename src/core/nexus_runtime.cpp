@@ -287,6 +287,13 @@ void nexusInit() {
     locked.store(firstSetup || !pinRecord.isEmpty());
 }
 
+static void finishBootLock() {
+    locked.store(false);
+#ifdef HAS_RGB_LED
+    nexusLedRestoreAfterUnlock();
+#endif
+}
+
 void nexusBootGate() {
     if (!storageOK) {
         displayWarning("NEXUS storage unavailable - PIN inactive", true);
@@ -304,7 +311,7 @@ void nexusBootGate() {
             // Cancel during first-time setup leaves boot protection disabled.
             persistBool("setup_done", true);
             firstSetup = false;
-            locked.store(false);
+            finishBootLock();
             return;
         }
         persistBool("setup_done", true);
@@ -322,7 +329,7 @@ void nexusBootGate() {
         ++attempts;
         delay(attempts >= 5 ? 5000 : 1200);
     }
-    locked.store(false);
+    finishBootLock();
 }
 
 bool nexusAiAttach() {
