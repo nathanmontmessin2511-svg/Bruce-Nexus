@@ -1,4 +1,5 @@
 #include "nexus_runtime.h"
+#include "nexus_bridge.h"
 #include "nexus_apps.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"
@@ -383,9 +384,11 @@ void nexusAiPublishReply(const char *text) {
 void nexusAiMenu() {
     while (true) {
         std::vector<Option> entries = {
-            {backendReady.load() ? "Backend ready" : "Backend not installed", [](){
-                displayTextLine(backendReady.load() ? "Assistant connected" : "No AI model or voice engine yet", true);
+            {backendReady.load() ? "Mac bridge configured" : "Mac bridge not configured", [](){
+                displayTextLine(backendReady.load() ? "Bridge configured; test connection" : "Connect Mac bridge first", true);
             }},
+            {"Connect Mac bridge", nexusBridgeConnect},
+            {"Test connection", nexusBridgeTest},
             {"Ask a question", enterQuestion},
             {"Read latest reply", readReply},
             {"LED animation demo", aiLedDemo},

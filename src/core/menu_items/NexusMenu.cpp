@@ -40,7 +40,7 @@ void rgbStudio() {
 }
 #endif
 void statusMenu() {
-    String message = "NEXUS 0.3\n";
+    String message = "NEXUS 0.4\n";
     message += WiFi.status() == WL_CONNECTED ? "WiFi: connected\n" : "WiFi: offline\n";
     message += nexusAiReady() ? "AI: backend attached\n" : "AI: no backend yet\n";
     message += nexusPinConfigured() ? "Boot PIN: enabled" : "Boot PIN: not set";
