@@ -1,4 +1,4 @@
-"""Verify a known V0.5 or V0.6 build and copy only its application payload. Never writes to a device."""
+"""Verify a known V0.5, V0.6 or V0.7 build and copy only its application payload. Never writes to a device."""
 import hashlib
 from pathlib import Path
 import struct
@@ -9,20 +9,21 @@ BINARY = "Bruce-lilygo-t-embed-cc1101.bin"
 BUILDS = {
     "2837299818d422ded94ea213fb4ce7b3462556bfd8100e06340ae5b333c13d3b": "f3a0f6d",
     "0c65d12e0dbaac0408199080057a292482941fbe718452c47e83696a6e343c96": "b03282b",
+    "801d864c50f4f0318f958eb7b7d05152d13ccd348abcc6df8ca215b8e9357216": "b13cd2a",
 }
 
 
 def extract(path):
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
-            if archive.getinfo(BINARY).file_size not in (4639680, 4650304):
+            if archive.getinfo(BINARY).file_size not in (4639680, 4650304, 4673312):
                 raise ValueError("Taille incorrecte")
             image = archive.read(BINARY)
     else:
         image = path.read_bytes()
     build = BUILDS.get(hashlib.sha256(image).hexdigest())
     if build is None:
-        raise ValueError("Ce fichier ne correspond pas aux compilations vérifiées f3a0f6d et b03282b")
+        raise ValueError("Ce fichier ne correspond pas aux compilations vérifiées f3a0f6d, b03282b et b13cd2a")
     entry = struct.unpack_from("<HBBII", image, 0x8020)
     if entry != (0x50AA, 0, 0, 0x10000, 0x470000):
         raise ValueError("Table inattendue")
