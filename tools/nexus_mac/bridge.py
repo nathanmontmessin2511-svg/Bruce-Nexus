@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 from collections import deque
+import mission
 
 MODEL = "gpt-6-luna"
 NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -126,13 +127,20 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.reply(401, "Pairing required")
         if self.path != "/health":
-            return self.reply(404, "Unknown path")
+            try:
+                status, text = self.server.mission.read(self.path)
+            except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError,
+                    http.client.HTTPException, subprocess.SubprocessError):
+                return self.reply(502, "Source indisponible ou format inattendu")
+            return self.reply(status, text)
+        if not self.server.key and self.server.answer is ask:
+            return self.reply(200, "Bridge 0.7 / Earth actif / IA desactivee")
         self.reply(200, "Bridge OK / " + MODEL + " / API non testée")
 
     def do_POST(self):
         if not self.authorized():
             return self.reply(401, "Pairing required")
-        if self.path != "/ask":
+        if self.path != "/ask" and self.path not in mission.ACTIONS:
             return self.reply(404, "Unknown path")
         if self.headers.get_content_type() != "text/plain" or "Transfer-Encoding" in self.headers:
             return self.reply(400, "Text only")
@@ -147,6 +155,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.reply(400, "Invalid UTF-8 input")
         server = self.server
+        if self.path in mission.ACTIONS:
+            try:
+                status, text = server.mission.act(self.path, question)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return self.reply(502, "Action indisponible ou permission macOS refusee")
+            return self.reply(status, text)
+        if not server.key and server.answer is ask:
+            return self.reply(403, "IA desactivee sur le pont Mac")
         try:
             if not reserve(server.db, time.time()):
                 return self.reply(429, "Quota atteint")
@@ -176,18 +192,24 @@ class Bridge(HTTPServer):
         self.context, self.token, self.key, self.db = context, token, key, database
         self.answer = answer
         self.history = deque(maxlen=6)
+        self.mission = mission.Mission()
 
 
 def main():
     os.umask(0o077)
-    print("Assistant IA pour adolescent. Accord parental requis. Ne saisis aucune donnée personnelle.")
-    print("Seul le texte envoyé et les trois derniers échanges sont transmis à OpenAI.")
-    if input("Adulte responsable : consentement et conditions vérifiés ? [oui/N] ").strip() != "oui":
-        return
     addr = lan_address()
-    key = getpass.getpass("Clé API sur ce Mac uniquement (saisie masquée) : ").strip()
-    if not key:
-        return
+    print("NEXUS Bridge 0.7 / Earth Intelligence fonctionne sans clé OpenAI.")
+    print("Ville météo publique, sans géolocalisation automatique")
+    print("  ".join(i+" "+c[0] for i,c in mission.CITIES.items()))
+    city = input("Ville [1] ").strip() or "1"
+    if city not in mission.CITIES:
+        raise SystemExit("Ville inconnue")
+    mac = input("Autoriser état Mac, commandes Music, son et ajout de notes pour cette session ? [oui/N] ").strip() == "oui"
+    key = ""
+    if input("Activer aussi OpenAI ? [oui/N] ").strip() == "oui":
+        print("Aucune donnée personnelle. Trois échanges récents en mémoire. Requêtes facturables.")
+        if input("Adulte responsable, accord et conditions vérifiés ? [oui/N] ").strip() == "oui":
+            key = getpass.getpass("Clé API sur le Mac (masquée) : ").strip()
     root = Path.home() / "Library" / "Application Support" / "NexusBridge05"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, Bridge((addr, 8443), Handler) as server:
@@ -195,6 +217,7 @@ def main():
         token = secrets.token_hex(32)
         db = sqlite3.connect(root / "limits.sqlite3")
         server.configure(ctx, token, key, db)
+        server.mission = mission.Mission(city, mac, root)
         folder = Path(tempfile.mkdtemp(prefix="pair-", dir=root))
         (folder / "nexus_ca.pem").write_bytes(pem)
         (folder / "nexus_bridge.txt").write_text(f"https://{addr}:8443\n{token}\n")

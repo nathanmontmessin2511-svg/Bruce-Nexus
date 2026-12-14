@@ -88,6 +88,28 @@ class BridgeTest(unittest.TestCase):
                 self.assertEqual(call("/ask", b"x" * 257)[0], 413)
                 self.assertEqual(call("/ask", b"\xff")[0], 400)
                 self.assertEqual(call("/other", b"x")[0], 404)
+                self.assertEqual(call("/mac/status")[0], 403)
+                self.assertEqual(call("/mac/play", b"ok")[0], 403)
+                server.mission.allow_mac = True
+                server.mission.root = tmp
+                with patch("mission.command") as cmd:
+                    self.assertEqual(call("/mac/play", b"ok", auth="invalid")[0], 401)
+                    self.assertEqual(call("/mac/play", b"bad")[0], 400)
+                    self.assertEqual(call("/mac/run", b"ok")[0], 404)
+                    cmd.assert_not_called()
+                    self.assertEqual(call("/mac/play", b"ok")[0], 200)
+                    cmd.assert_called_once_with(["/usr/bin/osascript", "-e", 'tell application "Music" to playpause'])
+                    self.assertEqual(call("/mac/mute", b"ok")[0], 429)
+                    server.mission.last = -100
+                    self.assertEqual(call("/mac/note", b"bonjour")[0], 200)
+                    self.assertIn("bonjour", Path(tmp, "Notes.txt").read_text())
+                with patch("mission.get_json") as fetch:
+                    fetch.return_value = dict(latitude=1, longitude=2, timestamp=0, altitude=400, velocity=27000)
+                    self.assertEqual(call("/earth/iss", auth="bad")[0], 401)
+                    fetch.assert_not_called()
+                    for _ in range(2):
+                        self.assertIn("@1.0000 2.0000 ISS", call("/earth/iss")[1])
+                    fetch.assert_called_once()
                 for n in (1, 3, 5, 7):
                     self.assertEqual(call("/ask", b"x"), (200, "réponse " + str(n)))
                 self.assertEqual(len(server.history), 6)

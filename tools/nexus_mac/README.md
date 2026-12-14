@@ -1,8 +1,8 @@
-# NEXUS Bridge 0.5 sur Mac
+# NEXUS Bridge 0.7 sur Mac
 
 Ce pont HTTPS facultatif fonctionne indépendamment du logiciel V0.4. Il utilise Python 3.9 ou supérieur, OpenSSL, le certificat système pour les requêtes vers OpenAI et un réseau local IPv4 privé. Il ne fonctionne pas sur une interface VPN sans IPv4 privée reconnue. Le test automatisé utilise Linux et une connexion en boucle locale. Il reste à valider le lancement sur Mac et le dialogue TLS avec le T-Embed.
 
-## Avant la première utilisation
+## Avant d’activer l’IA facultative
 
 - Un parent ou représentant légal doit donner son accord pour un utilisateur mineur. Vérifier également l’âge minimum applicable et les conditions du compte API. Un adulte responsable doit gérer le compte, les dépenses et la clé. La question au démarrage sert de rappel et ne vérifie pas juridiquement le consentement.
 - Utiliser uniquement des questions sans données personnelles. Pour les moins de 13 ans ou en dessous de l’âge local du consentement numérique, les recommandations d’OpenAI demandent la rétention zéro avant tout traitement de données personnelles. Le paramètre `store: false` ne garantit pas cette option. Ce prototype privé ne fournit ni vérification d’âge ni dispositif complet de modération pour un déploiement public.
@@ -10,8 +10,8 @@ Ce pont HTTPS facultatif fonctionne indépendamment du logiciel V0.4. Il utilise
 
 ## Connexion
 
-1. Conserver le dossier V0.4. Copier ce dossier séparément sur le Mac. Arrêter le précédent serveur avant d’utiliser le port 8443. Choisir un réseau privé de confiance. Ne pas ouvrir de redirection de port sur le routeur.
-2. Lancer `Lancer.command` dans le nouveau dossier, ou `python3 -B bridge.py` depuis ce dossier. La saisie de la clé reste masquée dans le terminal du Mac. Aucun fichier de clé API n’est créé.
+1. Conserver le dossier V0.4. Copier ce dossier entier, y compris mission.py, séparément sur le Mac. Arrêter le précédent serveur avant d’utiliser le port 8443. Choisir un réseau privé de confiance. Ne pas ouvrir de redirection de port sur le routeur.
+2. Lancer `Lancer.command` dans le nouveau dossier, ou `python3 -B bridge.py` depuis ce dossier. Choisir une ville (Paris par défaut), puis autoriser ou refuser les commandes Mac et l’IA séparément. La saisie de la clé reste masquée dans le terminal du Mac. Aucun fichier de clé API n’est créé.
 3. Le pont détecte l’adresse de l’interface par défaut et se lie à cette seule adresse. Il crée un certificat valable sept jours et un jeton aléatoire. Finder ouvre le dossier sous `~/Library/Application Support/NexusBridge05/`. À chaque démarrage, recopier uniquement `nexus_bridge.txt` et `nexus_ca.pem` à la racine de la microSD. Préférer un transfert direct par carte. Le fichier texte contient un secret. Ne pas le publier ni le laisser accessible dans une interface de partage.
 4. Régler la date et l’heure du T-Embed, puis le connecter au même réseau. Dans **NEXUS AI → Load / renew pairing**, comparer l’IP et les 16 premiers caractères SHA-256 du fichier PEM avec le terminal. En cas de doute, choisir **Cancel**. Sinon sélectionner **Trust** sur la ligne de l’adresse. Pour un autre pont compatible, calculer le préfixe avec `shasum -a 256 nexus_ca.pem`.
 5. **Test connection** vérifie le canal TLS et le jeton sans appel OpenAI. Seule une vraie question vérifie l’accès API et peut coûter des crédits. En cas de changement d’IP, le pont vérifie périodiquement la route et quitte son ancienne interface. Relancer et refaire les étapes 3 et 4. Le firmware peut rester allumé. Le pont V0.4 d’origine doit lui aussi écouter sur la nouvelle IP et présenter un certificat correspondant.
@@ -19,6 +19,14 @@ Ce pont HTTPS facultatif fonctionne indépendamment du logiciel V0.4. Il utilise
 
 ## Limites techniques
 
-Le service traite une demande à la fois. Il accepte les routes authentifiées GET /health et POST /ask en texte UTF-8. Il limite les questions à 256 octets, les réponses à 720 octets, la génération à 320 jetons et le contexte à trois échanges en mémoire. Les seules données conservées dans SQLite sont des horodatages de tentatives. Chaque tentative API, même infructueuse, compte pour les limites de 4 par fenêtre de 60 secondes et 40 par jour UTC. Ces limites ne constituent pas un plafond monétaire. Elles sont locales à cette installation. Le retour sur l’appareil ferme l’attente, sans remboursement d’une demande déjà envoyée.
+Le service traite une demande à la fois. Les routes GET /health et POST /ask utilisent le même jeton que les services Mission Control. Il limite les questions à 256 octets, les réponses à 720 octets, la génération à 320 jetons et le contexte à trois échanges en mémoire. Les seules données conservées dans SQLite sont des horodatages de tentatives. Chaque tentative API, même infructueuse, compte pour les limites de 4 par fenêtre de 60 secondes et 40 par jour UTC. Ces limites ne constituent pas un plafond monétaire. Elles sont locales à cette installation. Le retour sur l’appareil ferme l’attente, sans remboursement d’une demande déjà envoyée.
 
-Aucun outil OpenAI, commande système reçue à distance, microphone ou accès à d’autres équipements. Le test reproductible depuis la racine du dépôt est `python3 -B tests/nexus_bridge_test.py -v`.
+## Mission Control
+
+La consultation des sept [sources publiques](mission.py) fonctionne sans clé OpenAI. Le pont transmet les coordonnées de la ville choisie à Open-Meteo lors des demandes météo et air. Le cache dure 10 secondes pour l’ISS et 2 minutes pour les autres flux. Vérifier la date UTC des données.
+
+Le mode Mac est désactivé par défaut. Une fois autorisé, tout client possédant le jeton peut consulter CPU et mémoire, basculer Musique ou le son et ajouter une ligne à `Notes.txt` dans le dossier du pont. macOS peut demander une autorisation d’automatisation. Les commandes sont fixes. Le jeton reste privé. Les notes persistent sur disque après arrêt. Le mode AI Scientist peut transmettre une valeur de fréquence après confirmation. Les échantillons audio restent sur la carte ESP32.
+
+`Creer-groupe.command` génère séparément une clé de groupe Pods dans Téléchargements. La conserver hors du dépôt.
+
+Test depuis la racine du dépôt avec `python3 -B tests/nexus_bridge_test.py -v`.

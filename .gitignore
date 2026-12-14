@@ -24,3 +24,8 @@ lib/mquickjs_headers/mqjs_stdlib_generator.exe
 .github/agents/Bruce-AI.agent.md
 .idea
 .ai
+
+# Local NEXUS pairing material
+nexus_pods.key
+nexus_bridge.txt
+nexus_ca.pem
