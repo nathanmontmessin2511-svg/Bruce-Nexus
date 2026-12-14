@@ -65,12 +65,17 @@ void Sink::show(){
         if(step>=6&&step<26)assert(px.packed()==0x008cff);
         if(step==26&&bruceConfig.ledEffect==LED_EFFECT_COLOR_CYCLE)assert(px.b>px.r);
     }
+    if(step==43 && bruceConfig.ledEnabled && bruceConfig.ledBright){
+        for(int i=0;i<8;i++)assert(leds[i].packed()==(i<3?0x10e4ff:0));
+    }
     if(step==29)std::copy(leds,leds+8,saved);
     if(step==42||step==45)assert(memcmp(saved,leds,sizeof(saved))==0);
 }
 void vTaskDelay(int ms){
     assert(ms==50);
     if(++step==6)accepted.store(true);
+    if(step==43)nexusLabLights(0x10e4ff,3);
+    if(step==45)nexusLabLights(0,0);
     if(step==46)throw 1;
 }
 int main(){

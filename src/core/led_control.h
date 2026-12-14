@@ -20,6 +20,7 @@
 CRGB hsvToRgb(uint16_t h, uint8_t s, uint8_t v);
 uint32_t alterOneColorChannel(uint32_t color, uint16_t newR, uint16_t newG, uint16_t newB);
 
+void nexusLabLights(uint32_t color, uint8_t level);
 void beginLed();
 void blinkLed(int blinkTime = 50);
 

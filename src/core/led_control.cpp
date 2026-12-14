@@ -90,6 +90,8 @@ struct Profile {
 };
 portMUX_TYPE profileMux = portMUX_INITIALIZER_UNLOCKED;
 Profile pending{};
+// Packed RGB888 and number of lit pixels. Zero releases the foreground layer.
+std::atomic<uint32_t> labLayer{0};
 std::atomic<bool> accepted{false}, rejected{false}, started{false};
 
 void publishProfile() {
@@ -195,6 +197,13 @@ void ledEffectTask(void *) {
                 break;
             }
             case Mode::Normal: {
+                uint32_t layer = labLayer.load();
+                if (layer && !cfg.preview) {
+                    CRGB hue(layer & 0xFFFFFFu);
+                    for (int i = 0; i < LED_COUNT; ++i)
+                        leds[i] = i < int(layer >> 24) ? hue : CRGB(0,0,0);
+                    break;
+                }
                 CRGB baseColor(cfg.color);
                 int ledEffect = cfg.effect, ledEffectSpeed = cfg.speed, ledEffectDirection = cfg.direction;
                 bool reset = !initialized || previous.color != cfg.color || previous.effect != cfg.effect ||
@@ -414,6 +423,9 @@ void ledEffectTask(void *) {
     }
 }
 } // namespace
+void nexusLabLights(uint32_t color, uint8_t level) {
+    labLayer.store((color & 0xFFFFFFu) | (uint32_t(level) << 24));
+}
 void beginLed() {
     // Register the FastLED controller only ONCE. FastLED.addLeds appends a new
     // controller to its global list every call with no dedup; beginLed() runs

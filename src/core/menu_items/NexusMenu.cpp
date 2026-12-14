@@ -5,6 +5,9 @@
 #include "core/scrollableTextArea.h"
 #include <WiFi.h>
 
+#ifdef T_EMBED_1101
+void nexusPrimeLab();
+#endif
 namespace {
 #ifdef HAS_RGB_LED
 void applyPreset(uint32_t color, int effect) {
@@ -37,7 +40,7 @@ void rgbStudio() {
 }
 #endif
 void statusMenu() {
-    String message = "NEXUS 0.5\n";
+    String message = "NEXUS 0.6\n";
     message += WiFi.status() == WL_CONNECTED ? "WiFi: connected\n" : "WiFi: offline\n";
     message += nexusAiReady() ? "AI: backend attached\n" : "AI: no backend yet\n";
     message += nexusPinConfigured() ? "Boot PIN: enabled" : "Boot PIN: not set";
@@ -49,6 +52,9 @@ void statusMenu() {
 void NexusMenu::optionsMenu() {
     while (true) {
         std::vector<Option> entries = {
+#ifdef T_EMBED_1101
+            {"PRIME LAB  /  V0.6", nexusPrimeLab},
+#endif
 #ifdef HAS_RGB_LED
             {"RGB Studio", rgbStudio},
 #endif

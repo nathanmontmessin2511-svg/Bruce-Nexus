@@ -49,7 +49,7 @@ void saveSound(){
 }
 String status(){
     int b=getBattery();
-    String s="NEXUS OS 0.5\nBattery: ";
+    String s="NEXUS OS 0.6\nBattery: ";
     s+=b>0?String(b)+"%":"unavailable";
     s+="\nFree heap: "+String(ESP.getFreeHeap()/1024)+" KiB";
     s+="\nCPU: "+String(ESP.getCpuFreqMHz())+" MHz";
@@ -347,5 +347,5 @@ void nexusScienceMenu(){
     loopOptions(v,MENU_TYPE_SUBMENU,"SCIENCE & KNOWLEDGE");
 }
 void nexusUpdateMenu(){
-    show("UPDATE CENTER","NEXUS 0.5 source prototype\nChannel: nexus-v0.5\nBuild with GitHub Actions.\nOTA unavailable. Factory partition only. No OTA slots or rollback.");
+    show("UPDATE CENTER","NEXUS 0.6 source prototype\nChannel: nexus-v0.6\nBuild with GitHub Actions.\nOTA unavailable. Factory partition only. No OTA slots or rollback.");
 }
