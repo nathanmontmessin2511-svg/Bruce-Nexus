@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEXUS · Prime Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#060b10;color:#e3edf3;font:15px system-ui,sans-serif;--accent:#b0ff80}
+main{width:min(1080px,94%);margin:clamp(16px,5vh,64px) auto}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin-bottom:26px}header b{font:700 21px monospace;letter-spacing:3px}small,.tag,output{font:13px monospace;letter-spacing:1px;color:var(--accent)}
+.tag{border-left:3px solid var(--accent);padding-left:12px}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}
+button{color:#aac0cd;border:1px solid #26404d;border-radius:7px;background:#0e1a22;padding:12px 16px;cursor:pointer;font:600 14px system-ui}
+button:hover,button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:#13232d}
+button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:3px}
+section{border:1px solid #233b48;border-radius:18px;background:#091319;overflow:hidden}
+canvas{display:block;width:100%;aspect-ratio:2/1;background:#040c12}
+.controls{padding:20px 24px;display:grid;grid-template-columns:1fr auto;align-items:center;gap:16px 30px}
+input{width:100%;accent-color:var(--accent);cursor:pointer}label{font-weight:600}output{font-size:16px}
+#action{min-width:135px;color:var(--accent);grid-row:span 2}
+p{color:#b4c6ce;line-height:1.55;max-width:760px;margin:10px 0}h1{font-size:24px;margin:24px 0 0}
+footer{border-top:1px solid #20343f;padding-top:16px;margin-top:20px;color:#93acb9;font:13px monospace}
+@media(max-width:600px){.controls{padding:14px;gap:14px;grid-template-columns:1fr}#action{grid-row:3}button{padding:10px 12px}nav button{flex-grow:1}header{margin-bottom:12px}h1{font-size:20px}}
+</style>
+<main>
+<header><b>NEXUS <span style="color:var(--accent)">/</span> PRIME LAB</b><span class="tag">V0.6 &nbsp; DÉMO HORS LIGNE</span></header>
+<nav aria-label="Expériences"></nav>
+<section>
+<canvas width="960" height="480" aria-label="Visualisation de l’expérience sélectionnée"></canvas>
+<div class="controls"><div class="row"><label for="dial"></label><output for="dial"></output></div><button id="action">Pause</button>
+<input type="range" id="dial" aria-label="Paramètre de l’expérience"></div>
+</section>
+<h1></h1><p id="description"></p>
+<footer><span>← → Réglage &nbsp; • &nbsp; Espace Action &nbsp; • &nbsp; 1–5 Modules</span><span>Calcul local · Aucun accès au micro</span></footer>
+</main>
+<script>
+'use strict'
+const $=s=>document.querySelector(s),c=$('canvas'),g=c.getContext('2d'),d=$('#dial'),btn=$('#action')
+const modes=[
+['Tesseract','#acff74','Angle XZ',0,357,3,33,'Une ombre de la quatrième dimension','Un hypercube possède 16 sommets et 32 arêtes. Mets la rotation en pause et change l’angle pour observer comment sa projection se replie.'],
+['Chaos','#c48aff','Paramètre ρ',5,45,1,28,'Deux ailes, une seule trajectoire','Le système de Lorenz évolue par intégration numérique. Compare ρ = 15 et ρ = 28. À faible valeur, la courbe peut se stabiliser autour d’un point.'],
+['Fractale','#49e4ff','Grossissement',0,36,1,0,'Plongée dans Mandelbrot','Tourne la molette jusqu’à ×4096. Change de site pour explorer trois régions. Chaque pixel est calculé par itération de z² + c, dans la limite de 80 étapes.'],
+['Temps','#ffb54b','Vitesse relative',0,999,1,900,'Une seconde pour qui ?','À 0,8 fois la vitesse de la lumière, le temps à bord avance de 0,6 seconde par seconde terrestre. Les deux horloges intègrent les changements de vitesse. Modèle sans gravitation.'],
+['Spectre','#ff71a9','Fréquence du curseur',1,128,1,32,'Lire le son dans le temps','Ici, un signal synthétique et son harmonique servent de démonstration. Sur le T-Embed, les données viennent du micro après confirmation. Le curseur parcourt des bandes espacées de 31,25 Hz.']]
+const T=Math.PI*2,{sin,cos}=Math,sites=[[-.7436439,.1318259],[-.10109636,.9562865],[-.745,.113]]
+let m=0,v=33,col,paused=false,phase=0,site=0,earth=0,ship=0,pt=[1,1,1],trail=[],dirty=true,stamp=0,water=[],sample=0
+function text(s,x,y,size=19,color='#b5cddb',align='center'){g.fillStyle=color;g.textAlign=align;g.font='600 '+size+'px monospace';g.fillText(s,x,y)}
+function line(x,y,a,b,color,w=1){g.strokeStyle=color;g.lineWidth=w;g.beginPath();g.moveTo(x,y);g.lineTo(a,b);g.stroke()}
+function dot(x,y,r,color){g.fillStyle=color;g.beginPath();g.arc(x,y,r,0,T);g.fill()}
+function ring(x,y,r,a){
+ for(let i=0;i<96;i++){let b=T*i/96,j=i%8?6:15;line(x+r*cos(b),y+r*sin(b),x+(r-j)*cos(b),y+(r-j)*sin(b),i%8?'#254758':'#6793a5',2)}
+ for(let i=0;i<3;i++){let b=a+i*T/3;g.beginPath();g.arc(x,y,r-17,b,b+.34);g.strokeStyle=col;g.lineWidth=3;g.stroke();dot(x+(r-17)*cos(b),y+(r-17)*sin(b),4,'white')}
+}
+function cube(){
+ ring(480,240,213,phase*.8)
+ let pts=[]
+ for(let i=0;i<16;i++){
+ let p=[1,2,4,8].map(n=>n&i?1:-1)
+ function turn(j,k,a){let x=p[j],y=p[k];p[j]=x*cos(a)-y*sin(a);p[k]=x*sin(a)+y*cos(a)}
+ turn(0,3,phase);turn(1,2,phase*.73);turn(0,2,v*T/360);turn(1,3,v*T/720)
+ let f=255/(4-p[3]-.42*p[2]);pts.push([480+p[0]*f,240+p[1]*f])
+ }
+ pts.forEach((p,i)=>{for(let k=1;k<=8;k*=2)if(!(i&k))line(...p,...pts[i|k],k==8?'#58879b':i<8?'#52eaff':col,2)})
+ pts.forEach(p=>dot(...p,4,'#efffff'));text('4D → 2D',125,246,25,col);text('16 / 32',835,246,25,col)
+}
+function step(){
+ function slope([x,y,z]){return [10*(y-x),x*(v-z)-y,x*y-8*z/3]}
+ let a=slope(pt),b=slope(pt.map((e,i)=>e+.0025*a[i]));pt=pt.map((e,i)=>e+.005*b[i])
+}
+function chaos(){
+ if(!trail.length)for(let i=0;i<6000;i++)step()
+ let n=trail.length?(paused?0:4):640
+ for(let i=0;i<n;i++){for(let j=0;j<4;j++)step();trail.push(pt)}
+ if(trail.length>640)trail.splice(0,trail.length-640)
+ let s=Math.min(1,28/v),prev
+ trail.forEach(([x,y,z],i)=>{let p=[480+x*16*s,447-z*8*s];g.globalAlpha=.12+.88*i/640;if(prev)line(...prev,...p,col,2);prev=p})
+ g.globalAlpha=1;dot(...prev,5,'white');text('σ 10   β 8/3',32,446,19,col,'left')
+}
+function fractal(){
+ let img=g.createImageData(960,480),mag=2**(v/3)
+ for(let j=0;j<480;j++)for(let i=0;i<960;i++){
+ let x=sites[site][0]+(i-480)*.00435/mag,y=sites[site][1]+(j-240)*.00435/mag,a=0,b=0,n=0
+ while(a*a+b*b<=4&&n<80){let u=a*a-b*b+x;b=2*a*b+y;a=u;n++}
+ let k=(j*960+i)*4,t=(n*12%256)/255
+ img.data[k]=n===80?4:18+160*Math.sin(t*3)**2;img.data[k+1]=n===80?12:24+231*t;img.data[k+2]=n===80?18:55+200*Math.min(1,2*t);img.data[k+3]=255
+ }g.putImageData(img,0,0)
+}
+function clocks(){
+ for(let [x,t,s] of [[225,earth,'TERRE'],[735,ship,'À BORD']]){
+ let a=t*T/10-T/4;ring(x,224,153,a);line(x,224,x+115*cos(a),224+115*sin(a),col,3);dot(x,224,6,'white')
+ text(s,x,50,21,col);text(t.toFixed(2)+' s',x,431,32,'white')
+ }text('×'+(1/Math.sqrt(1-(v/1000)**2)).toFixed(2),480,235,34,col)
+}
+function spectrum(){
+ if(!water.length)for(let i=-150;i<0;i++)water.push(34+21*sin(i*.13))
+ if(!paused){water.push(34+21*sin(sample++*.13));water.shift()}
+ water.forEach((q,x)=>{for(let k=1;k<=128;k++){
+ let a=Math.exp(-((k-q)**2)/3)+.68*Math.exp(-((k-2*q)**2)/4)
+ if(a>.01){g.fillStyle='hsl('+(280+70*a)+' 90% '+(15+60*a)+'%)';g.fillRect(30+6*x,422-3*k,6,3)}
+ }})
+ line(30,422-v*3,930,422-v*3,'white',1);text('SIGNAL SYNTHÉTIQUE',30,458,20,col,'left');text('4 kHz',930,29,18,col,'right')
+}
+function draw(ms){
+ if(!dirty && ms-stamp<32){requestAnimationFrame(draw);return}
+ let dt=Math.min(.1,(ms-stamp)/1000);stamp=ms
+ if(dirty||(!paused&&m!==2)){
+ if(!paused){phase+=dt*.62;if(m===3){earth+=dt;ship+=dt*Math.sqrt(1-(v/1000)**2)}}
+ g.fillStyle='#040c12';g.fillRect(0,0,960,480)
+ for(let k=0;k<960;k+=40)line(k,0,k,480,'#0e202a')
+ for(let j=0;j<480;j+=40)line(0,j,960,j,'#0e202a')
+ ;[cube,chaos,fractal,clocks,spectrum][m]();dirty=false
+ }
+ requestAnimationFrame(draw)
+}
+function update(){
+ v=+d.value;dirty=true;
+ $('output').textContent=[v+'°',v,'×'+(2**(v/3)).toFixed(1),(v/1000).toFixed(3)+' c',(v*31.25).toFixed(2)+' Hz'][m]
+ d.setAttribute('aria-valuetext',$('output').textContent)
+ btn.textContent=m===2?'Site '+(site+1)+' / 3 →':paused?'Reprendre':'Pause'
+}
+function select(i){
+ m=i;paused=false;dirty=true;sample=0;water=[];earth=ship=0;trail=[];pt=[1,1,1];site=0
+ let row=modes[m];col=row[1];document.body.style.setProperty('--accent',col)
+ $('label').textContent=row[2];d.min=row[3];d.max=row[4];d.step=row[5];d.value=row[6]
+ $('h1').textContent=row[7];$('#description').textContent=row[8]
+ document.querySelectorAll('nav button').forEach((el,k)=>el.setAttribute('aria-pressed',String(k===m)));update()
+}
+modes.forEach((r,i)=>{let b=document.createElement('button');b.textContent='0'+(i+1)+'  '+r[0];b.onclick=()=>select(i);$('nav').append(b)})
+d.oninput=update;btn.onclick=()=>{if(m===2)site=(site+1)%3;else paused=!paused;update()}
+function adjust(s){d.value=+d.value+s*(+d.step);update()}
+c.addEventListener('wheel',e=>{e.preventDefault();adjust(Math.sign(-e.deltaY))},{passive:false})
+document.addEventListener('keydown',e=>{
+ if(e.key===' '){e.preventDefault();if(!e.repeat)btn.click()}
+ else if(/^[1-5]$/.test(e.key))select(+e.key-1)
+ else if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();adjust(e.key==='ArrowRight'?1:-1)}
+})
+select(0);requestAnimationFrame(draw)
+</script></html>
