@@ -30,3 +30,4 @@ NexusAiConfig nexusAiReadConfig();
 bool nexusAiTakeRequest(char *output, size_t capacity);
 void nexusAiSetState(NexusAiState state);
 void nexusAiPublishReply(const char *text);
+void nexusTranslate();

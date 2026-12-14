@@ -35,6 +35,7 @@ void setLedEffectSpeedConfig();
 void setLedEffectDirectionConfig();
 void ledSetup();
 void nexusLedRestoreAfterUnlock();
+void nexusLedPinError(bool active);
 void ledEffects(bool enable);
 void ledPreviewMode(bool enable);
 void setLedBrightness(int value);

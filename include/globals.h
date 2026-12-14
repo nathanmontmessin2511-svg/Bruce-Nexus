@@ -218,7 +218,8 @@ extern volatile uint8_t menuOptionType; // updates when drawing loopoptions, to 
 extern String menuOptionLabel;
 
 #ifdef HAS_ENCODER_LED
-extern volatile int EncoderLedChange;
+#include <atomic>
+extern std::atomic<int> EncoderLedChange;
 #endif
 
 // Net pending rotary encoder steps, independent from NextPress/PrevPress,

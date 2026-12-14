@@ -321,6 +321,7 @@ void wifiConnectTask(void *pvParameters) {
     String pwd;
 
     for (int i = 0; i < nets && !WiFi.isConnected(); i++) {
+        if (wifiTransitioning || WiFi.getMode() != WIFI_STA || !bruceConfig.wifiAtStartup) break;
         ssid = WiFi.SSID(i);
         pwd = bruceConfig.getWifiPassword(ssid);
         // An empty password only means "unknown network" for secured APs: known open
@@ -333,6 +334,7 @@ void wifiConnectTask(void *pvParameters) {
         WiFi.begin(ssid.c_str(), pwd.length() > 0 ? pwd.c_str() : NULL, ch, bssid);
         for (int i = 0; i < 50; i++) {
             if (WiFi.isConnected()) {
+                WiFi.setAutoReconnect(bruceConfig.wifiAtStartup != 0);
                 wifiConnected = true;
                 wifiIP = WiFi.localIP().toString();
 

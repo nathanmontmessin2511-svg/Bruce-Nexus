@@ -14,6 +14,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <atomic>
+#include "nexus_rgb.h"
 
 CRGB leds[LED_COUNT];
 
@@ -81,338 +82,338 @@ uint32_t alterOneColorChannel(uint32_t color, uint16_t newR, uint16_t newG, uint
     return ((r << 16) | (g << 8) | b);
 }
 
-TaskHandle_t ledEffectTaskHandle = NULL;
-static std::atomic<bool> nexusRestoreRequested{false};
+namespace {
+struct Profile {
+    uint32_t color;
+    int effect, speed, direction, brightness;
+    bool enabled, preview;
+};
+portMUX_TYPE profileMux = portMUX_INITIALIZER_UNLOCKED;
+Profile pending{};
+std::atomic<bool> accepted{false}, rejected{false}, started{false};
 
-void ledEffectTask(void *pvParameters) {
+void publishProfile() {
+    Profile next{
+        bruceConfig.ledColor,
+        bruceConfig.ledEffect,
+        bruceConfig.ledEffectSpeed,
+        bruceConfig.ledEffectDirection,
+        bruceConfig.ledBright,
+        bool(bruceConfig.ledEnabled),
+        isPreviewLed
+    };
+    if (isPreviewLed) {
+        next.color =
+            (uint32_t(previewLedColor.r) << 16) | (uint32_t(previewLedColor.g) << 8) | previewLedColor.b;
+        next.effect = previewLedEffect;
+        next.speed = previewLedEffectSpeed;
+        next.direction = previewLedEffectDirection;
+    }
+    portENTER_CRITICAL(&profileMux);
+    next.speed = max(1, min(11, next.speed));
+    next.direction = next.direction < 0 ? -1 : 1;
+    next.brightness = max(0, min(100, next.brightness));
+    pending = next;
+    portEXIT_CRITICAL(&profileMux);
+}
+
+void ledEffectTask(void *) {
+    using namespace NexusRgb;
+    State state;
+    Profile previous{};
+    CRGB animation[LED_COUNT]{};
     short hueStep = 360 / LED_COUNT;
-    short offset = 0;
-    int currentLED = 0;
-    int frame = 0;
-    uint64_t start_time = esp_timer_get_time() / 1000;
+    int offset = 0, currentLED = 0, frame = 0;
     int battery = 0;
-    uint32_t lastBatteryRead = 0;
-    bool firstBatteryRead = true;
-    bool lockBrightnessOverride = false;
-    bool notificationWasActive = false;
-    bool unlockFeedback = false;
-    uint32_t unlockAt = 0;
-    while (1) {
+    uint32_t lastRead = 0;
+    bool sampled = false, initialized = false;
+    for (;;) {
+        portENTER_CRITICAL(&profileMux);
+        Profile cfg = pending;
+        portEXIT_CRITICAL(&profileMux);
         uint32_t now = millis();
-        if (nexusIsLocked()) {
-            FastLED.setBrightness(64);
-            lockBrightnessOverride = true;
-            fill_solid(leds, LED_COUNT, CRGB::Red);
-            FastLED.show();
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
+        bool locked = nexusIsLocked();
+        bool enabled = cfg.enabled && cfg.brightness > 0 && (cfg.color || cfg.effect != LED_EFFECT_SOLID);
+        bool unlocked = !locked && accepted.exchange(false);
+        bool monitor = enabled && !locked && !cfg.preview && nexusBatteryEnabled();
+        if (!monitor) sampled = false;
+        else if (!sampled || now - lastRead >= 5000) {
+            battery = getBattery();
+            lastRead = now;
+            sampled = true;
+            now = millis();
         }
-        bool restoreRequested = nexusRestoreRequested.exchange(false);
-        if (lockBrightnessOverride || restoreRequested) {
-            int value = bruceConfig.ledBright;
-#if defined(BRUCE_LED_MASTER_TOGGLE)
-            if (!bruceConfig.ledEnabled) value = 0;
+        NexusAiState ai = nexusLedAiState();
+        Mode mode = state.update(
+            now,
+            enabled,
+            locked,
+            rejected.load(),
+            unlocked,
+            !cfg.preview && nexusSoundAlertActive(),
+            monitor && battery > 0 && battery < nexusBatteryThreshold(),
+            !cfg.preview && nexusAiLedEnabled() && ai != NexusAiState::Idle
+        );
+        int delta = 0;
+#ifdef HAS_ENCODER_LED
+        delta = EncoderLedChange.exchange(0);
 #endif
-            FastLED.setBrightness(255 * value / 100);
-            lockBrightnessOverride = false;
-            // Do not retain the red pixels when the normal effect only advances
-            // on encoder input, or when the effect task has just restarted.
-            fill_solid(leds, LED_COUNT, CRGB(bruceConfig.ledColor));
-            firstBatteryRead = true;
-            notificationWasActive = false;
-            frame = 0;
-            currentLED = 0;
-            offset = 0;
-            unlockFeedback = true;
-            unlockAt = now;
-        }
-        CRGB baseColor = isPreviewLed ? previewLedColor : bruceConfig.ledColor;
-        int ledEffect = isPreviewLed ? previewLedEffect : bruceConfig.ledEffect;
-        int ledEffectSpeed = isPreviewLed ? previewLedEffectSpeed : bruceConfig.ledEffectSpeed;
-        int ledEffectDirection = isPreviewLed ? previewLedEffectDirection : bruceConfig.ledEffectDirection;
-
-#if defined(BRUCE_LED_MASTER_TOGGLE)
-        if (!bruceConfig.ledEnabled && !isPreviewLed) {
-            // Master off: keep everything dark no matter what other code wrote
-            fill_solid(leds, LED_COUNT, CRGB::Black);
-            FastLED.show();
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
-        }
-#endif
-
-        // NEXUS uses the existing renderer, never a second FastLED controller.
-        // Leave Bruce's interactive color preview and explicit LED-off setting alone.
-        if (!isPreviewLed && bruceConfig.ledBright > 0) {
-            if (unlockFeedback && now - unlockAt < 1000) {
-                fill_solid(leds, LED_COUNT, CRGB(0, 140, 255));
-                notificationWasActive = true;
-                FastLED.show();
-                vTaskDelay(pdMS_TO_TICKS(50));
-                continue;
+        int brightness = 255 * cfg.brightness / 100;
+        switch (mode) {
+            case Mode::Off:
+                brightness = 0;
+                fill_solid(leds, LED_COUNT, CRGB::Black);
+                break;
+            case Mode::Locked:
+            case Mode::Rejected:
+                brightness = min(64, brightness);
+                fill_solid(
+                    leds, LED_COUNT, mode == Mode::Locked || now % 220 < 110 ? CRGB::Red : CRGB::Black
+                );
+                break;
+            case Mode::Accepted: fill_solid(leds, LED_COUNT, CRGB(0, 140, 255)); break;
+            case Mode::Sound: fill_solid(leds, LED_COUNT, now % 300 < 150 ? CRGB::Red : CRGB::Black); break;
+            case Mode::LowBattery: {
+                unsigned phase = now % 1600;
+                int level = 35 + (phase < 800 ? phase : 1600 - phase) * 220 / 800;
+                fill_solid(leds, LED_COUNT, CRGB(level, level / 3, 0));
+                break;
             }
-            unlockFeedback = false;
-            if (nexusSoundAlertActive()) {
-                notificationWasActive = true;
-                // Short, fast red pulses, bounded to 2.5 seconds per event.
-                fill_solid(leds, LED_COUNT, now % 360 < 180 ? CRGB::Red : CRGB::Black);
-                FastLED.show();
-                vTaskDelay(pdMS_TO_TICKS(50));
-                continue;
-            }
-            if (nexusBatteryEnabled()) {
-                if (firstBatteryRead || now - lastBatteryRead >= 5000) {
-                    battery = getBattery(); // zero = no valid reading in Bruce
-                    firstBatteryRead = false;
-                    lastBatteryRead = now;
-                }
-                int threshold = nexusBatteryThreshold();
-                if (battery > 0 && battery < threshold) {
-                    notificationWasActive = true;
-                    int green = 45 * battery / threshold;
-                    int red = 140 + 115 * (threshold - battery) / threshold;
-                    unsigned period = 650 + 1150 * battery / threshold;
-                    bool on = now % period < period / 2;
-                    fill_solid(leds, LED_COUNT, on ? CRGB(red, green, 0) : CRGB::Black);
-                    FastLED.show();
-                    vTaskDelay(pdMS_TO_TICKS(50));
-                    continue;
-                }
-            }
-            NexusAiState ai = nexusLedAiState();
-            if (nexusAiLedEnabled() && ai != NexusAiState::Idle) {
-                notificationWasActive = true;
-                bool single = nexusAiBluePalette();
-                CRGB color = CRGB(0, 130, 255);
-                if (!single) {
+            case Mode::Assistant: {
+                CRGB color(0, 130, 255);
+                if (!nexusAiBluePalette()) {
                     if (ai == NexusAiState::Listening) color = CRGB(145, 30, 255);
                     if (ai == NexusAiState::Thinking) color = CRGB(255, 125, 0);
                     if (ai == NexusAiState::Speaking) color = CRGB(0, 220, 230);
                     if (ai == NexusAiState::Reply) color = CRGB(0, 220, 100);
                 }
-                unsigned step = now / 125;
                 for (int i = 0; i < LED_COUNT; ++i) {
-                    unsigned phase = (step + i * 2) % 16;
-                    uint8_t level = 35 + (phase < 8 ? phase : 15 - phase) * 28;
+                    unsigned phase = (now / 90 + (ai == NexusAiState::Reply ? 0 : i * 2)) % 16;
                     leds[i] = color;
-                    leds[i].nscale8_video(level);
+                    leds[i].nscale8_video(35 + (phase < 8 ? phase : 15 - phase) * 28);
                 }
-                FastLED.show();
-                vTaskDelay(pdMS_TO_TICKS(50));
-                continue;
+                break;
             }
-        }
-        // Reset the buffer once on leaving any notification, including
-        // encoder-driven effects that would otherwise keep their old pixels.
-        if (notificationWasActive) {
-            fill_solid(leds, LED_COUNT, baseColor);
-            notificationWasActive = false;
-            frame = 0;
-            currentLED = 0;
-            offset = 0;
-        }
-        if (!isPreviewLed && ledEffect == LED_EFFECT_SOLID)
-            fill_solid(leds, LED_COUNT, baseColor);
-
-        if (ledEffect == LED_EFFECT_COLOR_CYCLE || ledEffect == LED_EFFECT_COLOR_WHEEL) {
-            short delayMs = 50;
+            case Mode::Normal: {
+                CRGB baseColor(cfg.color);
+                int ledEffect = cfg.effect, ledEffectSpeed = cfg.speed, ledEffectDirection = cfg.direction;
+                bool reset = !initialized || previous.color != cfg.color || previous.effect != cfg.effect ||
+                             previous.speed != cfg.speed || previous.direction != cfg.direction;
+                if (reset) {
+                    frame = currentLED = 0;
+                    offset = initialOffset(ledEffect == LED_EFFECT_COLOR_CYCLE, ledEffectDirection);
+                    fill_solid(animation, LED_COUNT, baseColor);
+                    initialized = true;
+                    previous = cfg;
+                    delta = 0;
+                }
+                // Keep normal pixels separate from notification frames, including while encoder is idle.
+                if (ledEffect == LED_EFFECT_COLOR_CYCLE || ledEffect == LED_EFFECT_COLOR_WHEEL) {
+                    short delayMs = 50;
 
 #ifdef HAS_ENCODER_LED
-            if ((ledEffectSpeed == 11 && EncoderLedChange != 0)) {
-                offset = (offset + (static_cast<short>(20 / 1000.0f * 360.0f)) * EncoderLedChange) % 360;
-                EncoderLedChange = 0;
-            } else if (ledEffectSpeed < 11) {
-                float speed = 0.2f * ledEffectSpeed;
-                offset = (offset + static_cast<short>(speed * delayMs / 1000.0f * 360.0f)) % 360;
-            }
+                    if (ledEffectSpeed == 11) {
+                        offset = (offset + (static_cast<short>(20 / 1000.0f * 360.0f)) * delta) % 360;
+
+                    } else if (ledEffectSpeed < 11) {
+                        float speed = 0.2f * ledEffectSpeed;
+                        offset = (offset + static_cast<short>(speed * delayMs / 1000.0f * 360.0f)) % 360;
+                    }
 #else
-            float speed = 0.2f * ledEffectSpeed;
-            offset = (offset + static_cast<short>(speed * delayMs / 1000.0f * 360.0f)) % 360;
+                    float speed = 0.2f * ledEffectSpeed;
+                    offset = (offset + static_cast<short>(speed * delayMs / 1000.0f * 360.0f)) % 360;
 #endif
-            if (ledEffect == LED_EFFECT_COLOR_CYCLE) {
-                short hue = ((offset * -ledEffectDirection) % 360 + 360) % 360;
-                // Serial.printf("LED Effect Cycle: hue=%d, offset=%d", hue, offset);
-                fill_solid(leds, LED_COUNT, hsvToRgb(hue, 255, 255));
-            } else if (ledEffect == LED_EFFECT_COLOR_WHEEL) {
-                for (uint16_t i = 0; i < LED_COUNT; ++i) {
-                    short hue = ((offset + i * -ledEffectDirection * hueStep) % 360 + 360) % 360;
-                    // Serial.printf("LED Effect Wheel: i=%d, hue=%d\n", i, hue);
-                    leds[i] = hsvToRgb(hue, 255, 255);
-                }
-            }
+                    if (ledEffect == LED_EFFECT_COLOR_CYCLE) {
+                        short hue = ((offset * -ledEffectDirection) % 360 + 360) % 360;
+                        // Serial.printf("LED Effect Cycle: hue=%d, offset=%d", hue, offset);
+                        fill_solid(animation, LED_COUNT, hsvToRgb(hue, 255, 255));
+                    } else if (ledEffect == LED_EFFECT_COLOR_WHEEL) {
+                        for (uint16_t i = 0; i < LED_COUNT; ++i) {
+                            short hue = ((offset + i * -ledEffectDirection * hueStep) % 360 + 360) % 360;
+                            // Serial.printf("LED Effect Wheel: i=%d, hue=%d\n", i, hue);
+                            animation[i] = hsvToRgb(hue, 255, 255);
+                        }
+                    }
 
-        } else if (ledEffect == LED_COLOR_BREATHE) {
+                } else if (ledEffect == LED_COLOR_BREATHE) {
 
-            float phase;
+                    float phase;
 #ifdef HAS_ENCODER_LED
-            if ((ledEffectSpeed == 11 && EncoderLedChange != 0) || (ledEffectSpeed < 11)) {
-                if ((ledEffectSpeed == 11 && EncoderLedChange != 0)) {
-                    phase = sinf(frame / 20.0f * PI);
-                    frame += EncoderLedChange;
-                    EncoderLedChange = 0;
-                } else {
+                    if (reset || (ledEffectSpeed == 11 && delta != 0) || (ledEffectSpeed < 11)) {
+                        if (ledEffectSpeed == 11) {
+                            phase = sinf(frame / 20.0f * PI);
+                            frame = (frame + delta + 40) % 40;
+
+                        } else {
+                            float time = millis() / 1000.0f;
+                            float speed = 0.2f * ledEffectSpeed;
+                            phase = sinf(time * speed * PI);
+                        }
+#else
                     float time = millis() / 1000.0f;
                     float speed = 0.2f * ledEffectSpeed;
                     phase = sinf(time * speed * PI);
-                }
-#else
-            float time = millis() / 1000.0f;
-            float speed = 0.2f * ledEffectSpeed;
-            phase = sinf(time * speed * PI);
 #endif
-                uint8_t value = (uint8_t)((phase + 1.0f) * 127.5f);
+                        uint8_t value = (uint8_t)((phase + 1.0f) * 127.5f);
 
-                for (int i = 0; i < LED_COUNT; i++) {
-                    leds[i] = CRGB(
-                        (baseColor.r * value) / 255, (baseColor.g * value) / 255, (baseColor.b * value) / 255
-                    );
-                }
+                        for (int i = 0; i < LED_COUNT; i++) {
+                            animation[i] = CRGB(
+                                (baseColor.r * value) / 255,
+                                (baseColor.g * value) / 255,
+                                (baseColor.b * value) / 255
+                            );
+                        }
 #ifdef HAS_ENCODER_LED
-            }
+                    }
 #endif
 
 #if LED_COUNT > 1
-        } else if (ledEffect == LED_EFFECT_CHASE || ledEffect == LED_EFFECT_CHASE_TAIL) {
-            uint8_t cycleFrames = 11 - ledEffectSpeed;
+                } else if (ledEffect == LED_EFFECT_CHASE || ledEffect == LED_EFFECT_CHASE_TAIL) {
+                    int cycleFrames = max(1, 11 - ledEffectSpeed);
 
 #ifdef HAS_ENCODER_LED
-            if ((ledEffectSpeed == 11 && EncoderLedChange != 0) ||
-                (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
-                if ((ledEffectSpeed == 11 && EncoderLedChange != 0)) {
-                    currentLED = (currentLED + EncoderLedChange + LED_COUNT) % LED_COUNT;
-                    EncoderLedChange = 0;
-                } else {
-                    currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
-                }
+                    if (reset || (ledEffectSpeed == 11 && delta != 0) ||
+                        (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
+                        if (ledEffectSpeed == 11) {
+                            currentLED = (currentLED + delta + LED_COUNT) % LED_COUNT;
+
+                        } else {
+                            currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
+                        }
 #else
-            if (frame % cycleFrames == 0) {
-                currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
+                    if (frame % cycleFrames == 0) {
+                        currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
 #endif
 
-                fill_solid(leds, LED_COUNT, CRGB::Black);
+                        fill_solid(animation, LED_COUNT, CRGB::Black);
 
-                if (ledEffect == LED_EFFECT_CHASE) {
-                    leds[currentLED] = baseColor;
-                } else {
-                    for (int i = 1; i < LED_COUNT; ++i) {
-                        int index = (currentLED - ledEffectDirection * i + LED_COUNT) % LED_COUNT;
+                        if (ledEffect == LED_EFFECT_CHASE) {
+                            animation[currentLED] = baseColor;
+                        } else {
+                            for (int i = 1; i < LED_COUNT; ++i) {
+                                int index = (currentLED - ledEffectDirection * i + LED_COUNT) % LED_COUNT;
 
-                        float fade = powf(0.6f, i);
-                        leds[index].r = baseColor.r * fade;
-                        leds[index].g = baseColor.g * fade;
-                        leds[index].b = baseColor.b * fade;
+                                float fade = powf(0.6f, i);
+                                animation[index].r = baseColor.r * fade;
+                                animation[index].g = baseColor.g * fade;
+                                animation[index].b = baseColor.b * fade;
+                            }
+                        }
                     }
-                }
-            }
-            frame++;
+                    frame = (frame + 1) % 2520;
 #endif
-        } else if (ledEffect == LED_EFFECT_RAINBOW_CHASE) {
-            uint8_t cycleFrames = 11 - ledEffectSpeed;
+                } else if (ledEffect == LED_EFFECT_RAINBOW_CHASE) {
+                    int cycleFrames = max(1, 11 - ledEffectSpeed);
 
 #ifdef HAS_ENCODER_LED
-            if ((ledEffectSpeed == 11 && EncoderLedChange != 0) ||
-                (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
-                if ((ledEffectSpeed == 11 && EncoderLedChange != 0)) {
-                    currentLED = (currentLED + EncoderLedChange + LED_COUNT) % LED_COUNT;
-                    EncoderLedChange = 0;
-                } else {
-                    currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
-                }
+                    if (reset || (ledEffectSpeed == 11 && delta != 0) ||
+                        (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
+                        if (ledEffectSpeed == 11) {
+                            currentLED = (currentLED + delta + LED_COUNT) % LED_COUNT;
+
+                        } else {
+                            currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
+                        }
 #else
-            if (frame % cycleFrames == 0) {
-                currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
+                    if (frame % cycleFrames == 0) {
+                        currentLED = (currentLED + ledEffectDirection + LED_COUNT) % LED_COUNT;
 #endif
-                fill_solid(leds, LED_COUNT, CRGB::Black);
+                        fill_solid(animation, LED_COUNT, CRGB::Black);
 
-                for (int i = 0; i < LED_COUNT; ++i) {
-                    int index = (currentLED + i + LED_COUNT) % LED_COUNT;
-                    short hue = (i * 360 / LED_COUNT) % 360;
-                    float fade = powf(0.7f, i);
-                    CRGB rainbowColor = hsvToRgb(hue, 255, 255);
-                    leds[index].r = rainbowColor.r * fade;
-                    leds[index].g = rainbowColor.g * fade;
-                    leds[index].b = rainbowColor.b * fade;
-                }
-            }
-            frame++;
+                        for (int i = 0; i < LED_COUNT; ++i) {
+                            int index = (currentLED + i + LED_COUNT) % LED_COUNT;
+                            short hue = (i * 360 / LED_COUNT) % 360;
+                            float fade = powf(0.7f, i);
+                            CRGB rainbowColor = hsvToRgb(hue, 255, 255);
+                            animation[index].r = rainbowColor.r * fade;
+                            animation[index].g = rainbowColor.g * fade;
+                            animation[index].b = rainbowColor.b * fade;
+                        }
+                    }
+                    frame = (frame + 1) % 2520;
 
-        } else if (ledEffect == LED_EFFECT_RAINBOW_BREATHE) {
-            float phase;
+                } else if (ledEffect == LED_EFFECT_RAINBOW_BREATHE) {
+                    float phase;
 #ifdef HAS_ENCODER_LED
-            if ((ledEffectSpeed == 11 && EncoderLedChange != 0) || (ledEffectSpeed < 11)) {
-                if ((ledEffectSpeed == 11 && EncoderLedChange != 0)) {
-                    phase = sinf(frame / 20.0f * PI);
-                    frame += EncoderLedChange;
-                    EncoderLedChange = 0;
-                } else {
+                    if (reset || (ledEffectSpeed == 11 && delta != 0) || (ledEffectSpeed < 11)) {
+                        if (ledEffectSpeed == 11) {
+                            phase = sinf(frame / 20.0f * PI);
+                            frame = (frame + delta + 40) % 40;
+
+                        } else {
+                            float time = millis() / 1000.0f;
+                            float speed = 0.2f * ledEffectSpeed;
+                            phase = sinf(time * speed * PI);
+                            offset = (offset + static_cast<short>(speed * 1.0f)) % 360;
+                        }
+#else
                     float time = millis() / 1000.0f;
                     float speed = 0.2f * ledEffectSpeed;
                     phase = sinf(time * speed * PI);
                     offset = (offset + static_cast<short>(speed * 1.0f)) % 360;
-                }
-#else
-            float time = millis() / 1000.0f;
-            float speed = 0.2f * ledEffectSpeed;
-            phase = sinf(time * speed * PI);
-            offset = (offset + static_cast<short>(speed * 1.0f)) % 360;
 #endif
-                uint8_t value = (uint8_t)((phase + 1.0f) * 127.5f);
+                        uint8_t value = (uint8_t)((phase + 1.0f) * 127.5f);
 
-                for (int i = 0; i < LED_COUNT; i++) {
-                    short hue = ((offset + i * -ledEffectDirection * hueStep) % 360 + 360) % 360;
-                    CRGB rainbowColor = hsvToRgb(hue, 255, 255);
-                    leds[i] = CRGB(
-                        (rainbowColor.r * value) / 255,
-                        (rainbowColor.g * value) / 255,
-                        (rainbowColor.b * value) / 255
-                    );
-                }
+                        for (int i = 0; i < LED_COUNT; i++) {
+                            short hue = ((offset + i * -ledEffectDirection * hueStep) % 360 + 360) % 360;
+                            CRGB rainbowColor = hsvToRgb(hue, 255, 255);
+                            animation[i] = CRGB(
+                                (rainbowColor.r * value) / 255,
+                                (rainbowColor.g * value) / 255,
+                                (rainbowColor.b * value) / 255
+                            );
+                        }
 #ifdef HAS_ENCODER_LED
-            }
-#endif
-
-        } else if (ledEffect == LED_EFFECT_DISCO) {
-            uint8_t cycleFrames = 11 - ledEffectSpeed;
-#ifdef HAS_ENCODER_LED
-            if ((ledEffectSpeed == 11 && EncoderLedChange != 0) ||
-                (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
-                if (ledEffectSpeed == 11 && EncoderLedChange != 0) { EncoderLedChange = 0; }
-#else
-            if (frame % cycleFrames == 0) {
-#endif
-                for (int i = 0; i < LED_COUNT; i++) {
-                    short randomHue = random(0, 360);
-                    leds[i] = hsvToRgb(randomHue, 255, 255);
-                }
-            }
-            frame++;
-        } else if (ledEffect == LED_EFFECT_FIRE) {
-            uint8_t cycleFrames = 11 - ledEffectSpeed;
-#ifdef HAS_ENCODER_LED
-            if ((ledEffectSpeed == 11 && EncoderLedChange != 0) ||
-                (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
-                if (ledEffectSpeed == 11 && EncoderLedChange != 0) { EncoderLedChange = 0; }
-#else
-            if (frame % cycleFrames == 0) {
-#endif
-                for (int i = 0; i < LED_COUNT; i++) {
-                    uint8_t flicker = random(150, 255);
-                    uint8_t isRed = random(0, 2);
-                    if (isRed) {
-                        leds[i] = CRGB(flicker, random(0, flicker / 3), 0);
-                    } else {
-                        leds[i] = CRGB(255, random(flicker / 2, flicker), 0);
                     }
-                }
-            }
-            frame++;
-        }
+#endif
 
+                } else if (ledEffect == LED_EFFECT_DISCO) {
+                    int cycleFrames = max(1, 11 - ledEffectSpeed);
+#ifdef HAS_ENCODER_LED
+                    if (reset || (ledEffectSpeed == 11 && delta != 0) ||
+                        (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
+
+#else
+                    if (frame % cycleFrames == 0) {
+#endif
+                        for (int i = 0; i < LED_COUNT; i++) {
+                            short randomHue = random(0, 360);
+                            animation[i] = hsvToRgb(randomHue, 255, 255);
+                        }
+                    }
+                    frame = (frame + 1) % 2520;
+                } else if (ledEffect == LED_EFFECT_FIRE) {
+                    int cycleFrames = max(1, 11 - ledEffectSpeed);
+#ifdef HAS_ENCODER_LED
+                    if (reset || (ledEffectSpeed == 11 && delta != 0) ||
+                        (ledEffectSpeed < 11 && frame % cycleFrames == 0)) {
+
+#else
+                    if (frame % cycleFrames == 0) {
+#endif
+                        for (int i = 0; i < LED_COUNT; i++) {
+                            uint8_t flicker = random(150, 255);
+                            uint8_t isRed = random(0, 2);
+                            if (isRed) {
+                                animation[i] = CRGB(flicker, random(0, flicker / 3), 0);
+                            } else {
+                                animation[i] = CRGB(255, random(flicker / 2, flicker), 0);
+                            }
+                        }
+                    }
+                    frame = (frame + 1) % 2520;
+                }
+
+                for (int i = 0; i < LED_COUNT; i++) leds[i] = animation[i];
+                break;
+            }
+        }
+        FastLED.setBrightness(brightness);
         FastLED.show();
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
-
+} // namespace
 void beginLed() {
     // Register the FastLED controller only ONCE. FastLED.addLeds appends a new
     // controller to its global list every call with no dedup; beginLed() runs
@@ -496,35 +497,26 @@ void blinkLed(int blinkTime) {
 }
 
 void setLedColor(CRGB color) {
-    if (isPreviewLed && previewLedEffect != LED_EFFECT_SOLID) {
+    if (isPreviewLed) {
         previewLedColor = color;
-#ifdef HAS_ENCODER_LED
-        EncoderLedChange = 1;
-#endif
-    } else {
-#if defined(BRUCE_LED_MASTER_TOGGLE)
-        if (!bruceConfig.ledEnabled) color = CRGB::Black;
-#endif
-        for (int i = 0; i < LED_COUNT; i++) leds[i] = color;
-        FastLED.show();
+        publishProfile();
+        return;
     }
+    portENTER_CRITICAL(&profileMux);
+    pending.color = (uint32_t(color.r) << 16) | (uint32_t(color.g) << 8) | color.b;
+    pending.effect = LED_EFFECT_SOLID;
+    portEXIT_CRITICAL(&profileMux);
 }
 
 void setLedEffect(int effect) {
     previewLedEffect = effect;
-#ifdef HAS_ENCODER_LED
-    if (isPreviewLed && previewLedEffect != LED_EFFECT_SOLID) { EncoderLedChange = 1; }
-#endif
+    publishProfile();
 }
 
 void setLedBrightness(int value) {
-    value = max(0, min(100, value));
-#if defined(BRUCE_LED_MASTER_TOGGLE)
-    if (!bruceConfig.ledEnabled && !isPreviewLed) value = 0;
-#endif
-    int bright = 255 * value / 100;
-    FastLED.setBrightness(bright);
-    FastLED.show();
+    portENTER_CRITICAL(&profileMux);
+    pending.brightness = max(0, min(100, value));
+    portEXIT_CRITICAL(&profileMux);
 }
 
 #define BrucePurple 0xAD007B // Bruce theme purple (DEFAULT_PRICOLOR 0xA80F in RGB888)
@@ -770,13 +762,13 @@ void setLedEffectConfig() {
              [](void *pointer,                                                                         bool shouldRender) {
                  previewLedEffect = bruceConfig.ledEffect;
                  previewLedEffectSpeed = bruceConfig.ledEffectSpeed;
-                 previewLedEffectDirection = bruceConfig.ledEffectDirection;
+                 previewLedEffectDirection = bruceConfig.ledEffectDirection; publishProfile();
                  return false;
              }                                                                        },
             {"Config - Direction", setLedEffectDirectionConfig,               false, [](void *pointer, bool shouldRender) {
                  previewLedEffect = bruceConfig.ledEffect;
                  previewLedEffectSpeed = bruceConfig.ledEffectSpeed;
-                 previewLedEffectDirection = bruceConfig.ledEffectDirection;
+                 previewLedEffectDirection = bruceConfig.ledEffectDirection; publishProfile();
                  return false;
              }},
         };
@@ -797,7 +789,7 @@ void setLedEffectSpeedConfig() {
 
     static auto hoverFunction = [](void *pointer, bool shouldRender) -> bool {
         int speedToSet = *static_cast<int *>(pointer);
-        previewLedEffectSpeed = speedToSet + 1;
+        previewLedEffectSpeed = speedToSet + 1; publishProfile();
         return false;
     };
 
@@ -824,7 +816,7 @@ void setLedEffectSpeedConfig() {
     }
 
 #ifdef HAS_ENCODER_LED
-    speedStorage[10] = 11;
+    speedStorage[10] = 10;
     options.emplace_back(
         "Sync To Encoder",
         []() { bruceConfig.setLedEffectSpeed(11); },
@@ -839,7 +831,7 @@ void setLedEffectSpeedConfig() {
     int selectedOption = loopOptions(options, bruceConfig.ledEffectSpeed - 1);
     if (selectedOption == -1 || selectedOption == options.size() - 1) {
         previewLedEffectSpeed = bruceConfig.ledEffectSpeed;
-        return;
+        ledSetup(); return;
     }
 }
 
@@ -849,14 +841,14 @@ void setLedEffectDirectionConfig() {
          [=]() { bruceConfig.setLedEffectDirection(1); },
          bruceConfig.ledEffectDirection == 1,
          [](void *pointer, bool shouldRender) {
-             previewLedEffectDirection = 1;
+             previewLedEffectDirection = 1; publishProfile();
              return false;
          }},
         {"Anti-Clockwise",
          [=]() { bruceConfig.setLedEffectDirection(-1); },
          bruceConfig.ledEffectDirection == -1,
          [](void *pointer, bool shouldRender) {
-             previewLedEffectDirection = -1;
+             previewLedEffectDirection = -1; publishProfile();
              return false;
          }},
     };
@@ -871,40 +863,26 @@ void setLedEffectDirectionConfig() {
 }
 
 void nexusLedRestoreAfterUnlock() {
-    nexusRestoreRequested.store(true);
     ledSetup();
+    accepted.store(true);
 }
+void nexusLedPinError(bool active) { rejected.store(active); }
 
 void ledSetup() {
-#if defined(BRUCE_LED_MASTER_TOGGLE)
-    if (!bruceConfig.ledEnabled && !nexusIsLocked()) {
-        // Master off: kill any running effect task and blank the whole chain
-        ledEffects(false);
-        fill_solid(leds, LED_COUNT, CRGB::Black);
-        FastLED.show();
-        return;
-    }
-#endif
-
-    if (nexusRestoreRequested.load() || nexusIsLocked() || nexusBatteryEnabled() || nexusAiLedEnabled() || nexusSoundAlertActive() ||
-        bruceConfig.ledEffect > LED_EFFECT_SOLID) {
-        ledEffects(true);
-    } else {
-        ledEffects(false);
-        setLedColor(bruceConfig.ledColor);
+    publishProfile();
+    if (!started.exchange(true) &&
+        xTaskCreate(ledEffectTask, "LedEffect", 4096, nullptr, 1, nullptr) != pdPASS) {
+        started.store(false);
+        log_e("Cannot start LED task");
     }
 }
 
 void ledEffects(bool enable) {
-    if (enable) {
-        if (ledEffectTaskHandle == NULL) {
-            xTaskCreate(ledEffectTask, "LedEffect", 4096, NULL, 1, &ledEffectTaskHandle);
-        }
-    } else {
-        if (ledEffectTaskHandle != NULL) {
-            vTaskDelete(ledEffectTaskHandle);
-            ledEffectTaskHandle = NULL;
-        }
+    if (enable) ledSetup();
+    else {
+        portENTER_CRITICAL(&profileMux);
+        pending.effect = LED_EFFECT_SOLID;
+        portEXIT_CRITICAL(&profileMux);
     }
 }
 
@@ -916,7 +894,7 @@ void ledPreviewMode(bool enable) {
         previewLedEffectSpeed = bruceConfig.ledEffectSpeed;
         previewLedEffectDirection = bruceConfig.ledEffectDirection;
     }
-    ledEffects(enable);
+    ledSetup();
 }
 
 void setLedBrightnessConfig() {

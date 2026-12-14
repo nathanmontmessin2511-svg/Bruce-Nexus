@@ -1,3 +1,6 @@
 #pragma once
 void nexusBridgeConnect();
-void nexusBridgeTest();
+bool nexusBridgeBusy();
+void nexusBridgeReserve();
+void nexusBridgeRelease();
+void nexusBridgeCancel();

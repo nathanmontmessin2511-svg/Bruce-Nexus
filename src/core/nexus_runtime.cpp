@@ -20,6 +20,7 @@ std::atomic<bool> locked{false}, batteryEnabled{true}, aiLedEnabled{true}, blueP
 std::atomic<int> batteryThreshold{35};
 std::atomic<NexusAiState> aiState{NexusAiState::Idle};
 std::atomic<bool> backendReady{false};
+std::atomic<uint32_t> replyAt{0};
 QueueHandle_t requests = nullptr, replies = nullptr;
 struct Request { char text[257]; };
 struct Reply { char text[769]; };
@@ -85,13 +86,14 @@ String encoderPin(const char *subtitle) {
     int pos = 0;
     drainRotarySteps();
     check(SelPress); check(EscPress); check(NextPress); check(PrevPress);
-    bool redraw = true;
+    bool redraw = true, firstDraw = true;
+    bool held = false;
     uint32_t lastClick = millis();
     const uint16_t bg = 0x0862, accent = 0xF9E7, muted = 0x52AA;
     while (true) {
         if (redraw) {
             wakeUpScreen();
-            tft.fillScreen(bg);
+            if(firstDraw){tft.fillScreen(bg);firstDraw=false;}
             int w = tftWidth, h = tftHeight;
             int box = min(43, (w-35)/4), gap = 8;
             int left = (w-4*box-3*gap)/2, top = h/2-box/2+5;
@@ -127,11 +129,19 @@ String encoderPin(const char *subtitle) {
             redraw=true;
         } else if (check(NextPress)) { digits[pos]=(digits[pos]+1)%10; redraw=true; }
         else if (check(PrevPress)) { digits[pos]=(digits[pos]+9)%10; redraw=true; }
-        if (check(EscPress)) {
+        bool back=check(EscPress), select=check(SelPress);
+#ifdef T_EMBED_1101
+        // Both keys are active low on this board (interface.cpp). HAL repeats held keys.
+        if (digitalRead(0)==HIGH && digitalRead(6)==HIGH) held=false;
+        if (held) { delay(10); continue; }
+        held=back||select;
+#endif
+        if (back) {
+            lastClick=millis();
             if (pos==0) return String((char)27);
             --pos; digits[pos]=0; redraw=true;
         }
-        if (check(SelPress) && millis()-lastClick>220) {
+        else if (select && millis()-lastClick>160) {
             lastClick=millis();
             if (++pos==4) {
                 String result="";
@@ -207,6 +217,7 @@ void previewAiLed(NexusAiState state) {
         displayWarning("Disconnect backend before demo", true);
         return;
     }
+    replyAt.store(millis());
     aiState.store(state);
     restartLedRenderer();
     displayTextLine("LED preview - no audio", false);
@@ -223,52 +234,121 @@ void aiLedDemo() {
     };
     loopOptions(entries, MENU_TYPE_SUBMENU, "AI LED demo");
 }
-void enterQuestion() {
+String history[3];
+String style = "Clair et concis";
+
+void viewAnswer(const String &answer) {
+    ScrollableTextArea view("NEXUS AI");
+    view.fromString(answer);
+    view.show(true);
+}
+void ask(bool translate = false, bool health = false) {
     if (!backendReady.load()) {
-        displayWarning("AI backend not installed", true);
+        displayWarning("Load Mac pairing first", true);
         return;
     }
     if (WiFi.status() != WL_CONNECTED) {
-        displayWarning("Connect your WiFi first", true);
+        displayWarning("Connect WiFi first", true);
         return;
     }
-    if (aiState.load() != NexusAiState::Idle && aiState.load() != NexusAiState::Reply) {
-        displayWarning("Assistant busy", true);
+    if (nexusBridgeBusy()) {
+        displayWarning("Previous request finishing", true);
         return;
     }
-    String prompt = keyboard("", 256, "Ask NEXUS");
-    if (prompt.isEmpty() || (prompt.length() == 1 && prompt[0] == 27)) return;
+    String prompt;
+    if (!health) {
+        String prefix = "Reponds en francais. Style: " + style + ". ";
+        if (translate) {
+            String language = keyboard("", 24, "Target language");
+            language.trim();
+            if (!language.length() || language[0] == 27) return;
+            prefix = "Traduis uniquement en " + language + " : ";
+        }
+        String input = keyboard("", 256 - prefix.length(), translate ? "Text to translate" : "Question");
+        input.trim();
+        if (!input.length() || input[0] == 27) return;
+        prompt = prefix + input;
+        if (prompt.length() > 256) {
+            displayWarning("Text exceeds 256 bytes", true);
+            return;
+        }
+    }
     Request request{};
     prompt.toCharArray(request.text, sizeof(request.text));
-    NexusAiState before = aiState.exchange(NexusAiState::Thinking);
+    xQueueReset(replies);
+    nexusBridgeReserve();
+    aiState.store(NexusAiState::Thinking);
     if (xQueueSend(requests, &request, 0) != pdTRUE) {
-        aiState.store(before);
-        displayWarning("Request queue busy", true);
+        nexusBridgeRelease();
+        aiState.store(NexusAiState::Idle);
+        displayWarning("Queue busy", true);
         return;
     }
-    displayTextLine("Question queued", true);
+    uint32_t start = millis(), tick = 0;
+    check(EscPress);
+    tft.fillScreen(0x0862);
+    tft.setTextColor(0x6FBA, 0x0862);
+    tft.setTextSize(1);
+    tft.drawCentreString("NEXUS AI    /    HTTPS", tftWidth / 2, 18, 1);
+    tft.drawCentreString("Back: cancel locally", tftWidth / 2, tftHeight - 20, 1);
+    Reply reply{};
+    while (xQueueReceive(replies, &reply, pdMS_TO_TICKS(40)) != pdTRUE) {
+        uint32_t elapsed = millis() - start;
+        if (check(EscPress) || elapsed >= 60000) {
+            nexusBridgeCancel();
+            aiState.store(NexusAiState::Idle);
+            displayTextLine("Closed. Sent requests may be billed.", true);
+            return;
+        }
+        if (elapsed >= tick) {
+            tick = elapsed + 150;
+            tft.fillRect(0, tftHeight / 2 - 12, tftWidth, 28, 0x0862);
+            tft.drawCentreString(
+                String("Waiting  ") + elapsed / 1000 + " s", tftWidth / 2, tftHeight / 2 - 10, 1
+            );
+            tft.fillRect(tftWidth / 2 - 54 + (elapsed / 150 % 10) * 11, tftHeight / 2 + 6, 10, 3, 0x6FBA);
+        }
+    }
+    if (!health) {
+        history[2] = history[1];
+        history[1] = history[0];
+        history[0] = reply.text;
+    }
+    viewAnswer(reply.text);
 }
 void readReply() {
-    Reply reply{};
-    if (!backendReady.load() || xQueueReceive(replies, &reply, 0) != pdTRUE) {
-        displayWarning("No new reply", true);
+    std::vector<Option> v;
+    for (int i = 0; i < 3; i++)
+        if (history[i].length())
+            v.emplace_back(String("#") + String(i + 1) + " " + history[i].substring(0, 21), [i]() {
+                viewAnswer(history[i]);
+            });
+    if (v.empty()) {
+        displayTextLine("No replies in RAM", true);
         return;
     }
-    // Existing Bruce text viewer is used by the assistant's foreground UI.
-    ScrollableTextArea view("NEXUS AI");
-    view.fromString(String(reply.text));
-    view.show(true);
-    if (aiState.load() == NexusAiState::Reply) aiState.store(NexusAiState::Idle);
+    v.push_back({"Clear local history", []() {
+                     for (auto &h : history) h = "";
+                 }});
+    v.push_back({"Back", []() {}});
+    loopOptions(v, MENU_TYPE_SUBMENU, "RECENT REPLIES");
 }
-}
-
+} // namespace
+void nexusTranslate() { ask(true); }
 bool nexusIsLocked() { return locked.load(); }
 bool nexusPinConfigured() { return !pinRecord.isEmpty(); }
 bool nexusBatteryEnabled() { return batteryEnabled.load(); }
 int nexusBatteryThreshold() { return batteryThreshold.load(); }
 bool nexusAiLedEnabled() { return aiLedEnabled.load(); }
 bool nexusAiBluePalette() { return bluePalette.load(); }
-NexusAiState nexusLedAiState() { return aiState.load(); }
+NexusAiState nexusLedAiState() {
+    auto state = aiState.load();
+    if (state == NexusAiState::Reply && millis() - replyAt.load() >= 2000) {
+        aiState.compare_exchange_strong(state, NexusAiState::Idle);
+        return aiState.load();
+    }
+    return state;
+}
 
 void nexusInit() {
     Preferences p;
@@ -325,16 +405,24 @@ void nexusBootGate() {
     unsigned attempts = 0;
     while (true) {
         locked.store(true);
-        if (matchesPin(encoderPin("ENTER SECURITY PIN"))) break;
+        String attempt=encoderPin("ENTER SECURITY PIN");
+        if(attempt.length()==1 && attempt[0]==27) continue;
+        if (matchesPin(attempt)) break;
+#ifdef HAS_RGB_LED
+        nexusLedPinError(true);
+#endif
         displayError("PIN incorrect", false);
         ++attempts;
         delay(attempts >= 5 ? 5000 : 1200);
+#ifdef HAS_RGB_LED
+        nexusLedPinError(false);
+#endif
     }
     finishBootLock();
 }
 
 bool nexusAiAttach() {
-    // Call once, before starting the future worker. No worker exists in v0.2.
+    // Publish the queues only after both allocations succeed.
     if (backendReady.load()) return true;
     requests = xQueueCreate(1, sizeof(Request));
     replies = xQueueCreate(1, sizeof(Reply));
@@ -377,8 +465,9 @@ void nexusAiPublishReply(const char *text) {
     if (!backendReady.load() || nexusIsLocked() || !text) return;
     Reply reply{};
     snprintf(reply.text, sizeof(reply.text), "%s", text);
-    xQueueOverwrite(replies, &reply);
+    replyAt.store(millis());
     aiState.store(NexusAiState::Reply);
+    xQueueOverwrite(replies, &reply);
 }
 
 void nexusAiMenu() {
@@ -387,13 +476,19 @@ void nexusAiMenu() {
             {backendReady.load() ? "Mac bridge configured" : "Mac bridge not configured", [](){
                 displayTextLine(backendReady.load() ? "Bridge configured; test connection" : "Connect Mac bridge first", true);
             }},
-            {"Connect Mac bridge", nexusBridgeConnect},
-            {"Test connection", nexusBridgeTest},
-            {"Ask a question", enterQuestion},
-            {"Read latest reply", readReply},
+            {"Load / renew pairing", nexusBridgeConnect},
+            {"Test connection", [](){ask(false,true);}},
+            {"Ask in French", [](){ask();}},
+            {"Translate text",nexusTranslate},
+            {"Response style",[](){
+                String next=keyboard(style,40,"Style (session)");
+                next.trim();
+                if(next.length() && next[0]!=27 && next.length()<=40)style=next;
+            }},
+            {"Recent replies (RAM)", readReply},
             {"LED animation demo", aiLedDemo},
             {"Local commands", nexusLocalCommandMenu},
-            {"AI action engine", nexusActionMenu},
+            {"Local action list", nexusActionMenu},
             {"Back", [](){}}
         };
         int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS AI");
@@ -420,31 +515,9 @@ void nexusSettingsMenu() {
                 bool v = !bluePalette.load();
                 if (persistBool("ai_blue", v)) bluePalette.store(v);
             }},
-            {String("AI background: ") + (background ? "ON" : "OFF"), [](){
-                if (persistBool("ai_bg", !background)) background = !background;
-                if (!backendReady.load()) displayTextLine("Saved; backend required", true);
-            }},
-            {String("Wake phrase: ") + (wakeEnabled ? "ON" : "OFF"), [](){
-                if (!wakeEnabled) {
-                    displayWarning("Future mic listening: enable only with consent", true);
-                    std::vector<Option> confirm = {
-                        {"Enable future wake listening", [](){
-                            if (persistBool("ai_wake", true)) wakeEnabled = true;
-                        }},
-                        {"Cancel", [](){}}
-                    };
-                    loopOptions(confirm, MENU_TYPE_SUBMENU, "Microphone opt-in");
-                } else if (persistBool("ai_wake", false)) wakeEnabled = false;
-                if (!backendReady.load()) displayTextLine("Saved; voice engine required", true);
-            }},
-            {"Change wake phrase", [](){
-                String next = keyboard(wakePhrase, 48, "Wake phrase");
-                next.trim();
-                if (!next.isEmpty() && !(next.length() == 1 && next[0] == 27) &&
-                    persistString("wake_phrase", next)) wakePhrase = next;
-            }},
             {String("Known WiFi at boot: ") + (bruceConfig.wifiAtStartup ? "ON" : "OFF"), [](){
                 bruceConfig.setWifiAtStartup(!bruceConfig.wifiAtStartup);
+                if(WiFi.getMode()==WIFI_STA)WiFi.setAutoReconnect(bruceConfig.wifiAtStartup!=0);
             }},
             {"Sound warning settings", nexusSoundSettings},
             {"Back", [](){}}

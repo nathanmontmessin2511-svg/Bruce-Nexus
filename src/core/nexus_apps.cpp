@@ -1,4 +1,6 @@
 #include "nexus_apps.h"
+#include "nexus_spectrum.h"
+#include "nexus_bridge.h"
 #include "nexus_runtime.h"
 #include "core/display.h"
 #include "core/led_control.h"
@@ -47,7 +49,7 @@ void saveSound(){
 }
 String status(){
     int b=getBattery();
-    String s="NEXUS OS 0.4\nBattery: ";
+    String s="NEXUS OS 0.5\nBattery: ";
     s+=b>0?String(b)+"%":"unavailable";
     s+="\nFree heap: "+String(ESP.getFreeHeap()/1024)+" KiB";
     s+="\nCPU: "+String(ESP.getCpuFreqMHz())+" MHz";
@@ -185,30 +187,66 @@ void nexusLocalCommandMenu(){
     else if(cmd=="normal")action(NexusAction::Normal);
     else if(!cmd.isEmpty()&&cmd[0]!=27)displayWarning("Unknown local command",true);
 }
-void nexusDashboard(){
-    check(SelPress);check(EscPress);
-    uint32_t last=0;
-    while(true){
-        if(!last||millis()-last>=1000){
-            last=millis();
-            tft.fillScreen(0x0862);
-            tft.setTextColor(0x6FBA,0x0862);tft.setTextSize(1);
-            tft.drawCentreString("NEXUS OS / LIVING SYSTEM",tftWidth/2,6,1);
-            tft.drawLine(8,20,tftWidth-8,20,0x34C9);
-            time_t now=time(nullptr);struct tm tmv{};localtime_r(&now,&tmv);
-            char clock[8];strftime(clock,sizeof(clock),"%H:%M",&tmv);
-            tft.setTextSize(3);tft.drawCentreString(clock,tftWidth/2,32,1);
-            tft.setTextSize(1);int b=getBattery();
-            tft.drawCentreString(b>0?String("ENERGY ")+b+"%":"ENERGY --",tftWidth/2,71,1);
-            int bw=tftWidth-40;
-            tft.drawRect(20,86,bw,8,0x34C9);
-            if(b>0)tft.fillRect(21,87,(bw-2)*min(b,100)/100,6,b<35?TFT_RED:0x6FBA);
-            tft.drawCentreString(WiFi.status()==WL_CONNECTED?"WIFI CONNECTED":"WIFI OFFLINE",tftWidth/2,103,1);
-            tft.drawCentreString(nexusAiReady()?"AI BACKEND READY":"AI PROVIDER REQUIRED",tftWidth/2,118,1);
-            tft.drawCentreString("Click / Back: menu",tftWidth/2,tftHeight-12,1);
+void nexusDashboard() {
+    check(SelPress);
+    check(EscPress);
+    uint32_t last = 0;
+    bool detail = false, redraw = true;
+    int b = 0;
+    const uint16_t bg = 0x0862;
+    while (true) {
+        if (check(EscPress)) return;
+        if (check(SelPress)) {
+            nexusActionMenu();
+            redraw = true;
         }
-        if(check(SelPress)||check(EscPress))return;
-        delay(30);
+        if (check(NextPress) || check(PrevPress)) {
+            detail = !detail;
+            redraw = true;
+        }
+        if (redraw || millis() - last >= 1000) {
+            last = millis();
+            if (redraw) tft.fillScreen(bg);
+            redraw = false;
+            b = getBattery();
+            uint16_t accent = b > 0 && b < nexusBatteryThreshold() ? 0xFCA0 : (detail ? 0xB55F : 0x6FBA);
+            tft.setTextColor(accent, bg);
+            tft.setTextSize(1);
+            tft.fillRect(0, 0, tftWidth, 18, bg);
+            tft.drawCentreString(
+                detail ? "NEXUS   /   TELEMETRY" : "NEXUS   /   LIVING OS", tftWidth / 2, 6, 1
+            );
+            tft.drawLine(8, 20, tftWidth - 8, 20, accent);
+            time_t now = time(nullptr);
+            struct tm tmv{};
+            localtime_r(&now, &tmv);
+            char clock[12];
+            strftime(clock, sizeof(clock), "%H:%M:%S", &tmv);
+            tft.setTextSize(3);
+            tft.drawCentreString(clock, tftWidth / 2, 32, 1);
+            tft.setTextSize(1);
+            tft.fillRect(0, 68, tftWidth, 65, bg);
+            tft.drawCentreString(b > 0 ? String("ENERGY ") + b + "%" : "ENERGY --", tftWidth / 2, 71, 1);
+            int bw = tftWidth - 40;
+            tft.drawRect(20, 86, bw, 8, 0x34C9);
+            if (b > 0) tft.fillRect(21, 87, (bw - 2) * min(b, 100) / 100, 6, accent);
+            String link =
+                WiFi.isConnected() ? String("WIFI  ") + WiFi.localIP().toString() : String("WIFI OFFLINE");
+            String ai = nexusBridgeBusy() ? "AI BUSY"
+                        : nexusAiReady()  ? "AI PAIRING LOADED"
+                                          : "AI NOT CONFIGURED";
+            tft.drawCentreString(
+                detail ? String("FREE HEAP  ") + ESP.getFreeHeap() / 1024 + " KiB" : link,
+                tftWidth / 2,
+                103,
+                1
+            );
+            tft.drawCentreString(
+                detail ? String("CPU  ") + ESP.getCpuFreqMHz() + " MHz" : ai, tftWidth / 2, 118, 1
+            );
+            tft.drawCentreString("Dial: view   Click: actions   Back: exit", tftWidth / 2, tftHeight - 12, 1);
+        }
+        delay(35);
     }
 }
 void nexusSoundSettings(){
@@ -227,7 +265,11 @@ void nexusSoundSettings(){
 }
 void nexusSoundMenu(){
     loadSound();
-    displayTextLine("Local mic level only - no recording",true);
+    bool consent=false;
+    std::vector<Option> v={{"Cancel",[](){}},{"Start local mic",[&consent](){consent=true;}}};
+    loopOptions(v,MENU_TYPE_SUBMENU,"No recording / no upload");
+    if(!consent)return;
+    displayTextLine("MIC ACTIVE / local only",false);
     check(SelPress);check(EscPress);
     uint32_t lastAlert=0;
     while(true){
@@ -240,6 +282,8 @@ void nexusSoundMenu(){
         for(int i=0;i<512;i++)mean+=samples[i];
         mean/=512;
         for(int i=0;i<512;i++){double x=samples[i]-mean;energy+=x*x;}
+        float bands[16]={};
+        if(rate==16000)for(int i=0;i<16;i++)bands[i]=NexusAudio::amplitude(samples,mean,i);
         free(samples);
         double rms=sqrt(energy/512);
         int level=min(100,(int)(100*rms/32768.0));
@@ -257,7 +301,13 @@ void nexusSoundMenu(){
         tft.drawRect(15,76,bw,14,TFT_WHITE);
         tft.fillRect(16,77,(bw-2)*level/100,12,loud?TFT_RED:0x6FBA);
         tft.setTextSize(1);tft.drawCentreString(String("Threshold ")+soundThreshold+"% FS",tftWidth/2,102,1);
-        tft.drawCentreString("Relative level, not dB SPL",tftWidth/2,116,1);
+        tft.drawCentreString("Relative FS / 250 - 4000 Hz",tftWidth/2,114,1);
+        if(tftHeight>=165 && rate==16000){
+            for(int i=0;i<16;i++){
+                int height=min(26,int(26*sqrtf(bands[i])));
+                if(height)tft.fillRect(15+i*bw/16,152-height,bw/16-2,height,0x6FBA);
+            }
+        }
         tft.drawCentreString("Click / Back: stop mic",tftWidth/2,tftHeight-12,1);
         delay(180);
     }
@@ -269,9 +319,9 @@ void nexusSoundMenu(){
 void nexusControlMenu(){
     std::vector<Option> v={
         {"Device control",[](){pickAction("DEVICE CONTROL");}},
-        {"Phone link",[](){info("PHONE LINK","Companion iPhone app required. No pairing or remote access implemented.");}},
-        {"Computer link",[](){info("COMPUTER LINK","Mac companion service required. No shell or arbitrary command execution.");}},
-        {"Nexus link",[](){info("NEXUS LINK","Reserved for future owner-paired ESP32 modules. No radio service started.");}},
+        {"Phone link (unavailable)",[](){info("PHONE LINK","Companion iPhone app required. No pairing or remote access implemented.");}},
+        {"Computer link (unavailable)",[](){info("COMPUTER LINK","Mac companion service required. No shell or arbitrary command execution.");}},
+        {"Nexus link (unavailable)",[](){info("NEXUS LINK","Reserved for future owner-paired ESP32 modules. No radio service started.");}},
         {"Digital twin",[](){show("DIGITAL TWIN / LOCAL",status()+"\nExternal devices: not connected");}},
         {"Back",[](){}}
     };
@@ -291,11 +341,11 @@ void nexusScienceMenu(){
     std::vector<Option> v={
         {"Knowledge core",knowledge},
         {"Planetary intelligence",moon},
-        {"Universal translator",[](){info("TRANSLATOR","Translation provider required. No audio is sent by this prototype.");}},
+        {"Universal translator",nexusTranslate},
         {"Back",[](){}}
     };
     loopOptions(v,MENU_TYPE_SUBMENU,"SCIENCE & KNOWLEDGE");
 }
 void nexusUpdateMenu(){
-    show("UPDATE CENTER","NEXUS 0.4 source prototype\nChannel: nexus-v0.4\nBuild with GitHub Actions.\nNo automatic flashing enabled. Signed image verification, board checks and rollback required before OTA.");
+    show("UPDATE CENTER","NEXUS 0.5 source prototype\nChannel: nexus-v0.5\nBuild with GitHub Actions.\nOTA unavailable. Factory partition only. No OTA slots or rollback.");
 }

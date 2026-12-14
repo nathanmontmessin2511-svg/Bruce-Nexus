@@ -8,7 +8,6 @@
 namespace {
 #ifdef HAS_RGB_LED
 void applyPreset(uint32_t color, int effect) {
-    ledEffects(false);
     bruceConfig.setLedColor(color);
     bruceConfig.setLedEffect(effect);
     ledSetup();
@@ -16,12 +15,10 @@ void applyPreset(uint32_t color, int effect) {
 void rgbStudio() {
     while (true) {
         std::vector<Option> entries = {
-#if defined(BRUCE_LED_MASTER_TOGGLE)
             {String("RGB: ") + (bruceConfig.ledEnabled ? "ON" : "OFF"), []() {
                 bruceConfig.setLedEnabled(bruceConfig.ledEnabled ? 0 : 1);
                 beginLed();
             }},
-#endif
             {"Nexus blue", []() { applyPreset(0x008CFF, LED_EFFECT_SOLID); }},
             {"Cyber purple", []() { applyPreset(0x9C36FF, LED_EFFECT_SOLID); }},
             {"Ice cyan", []() { applyPreset(0x00E8FF, LED_EFFECT_SOLID); }},
@@ -31,7 +28,7 @@ void rgbStudio() {
             {"Color settings", []() { beginLed(); setLedColorConfig(); }},
             {"Brightness", []() { beginLed(); setLedBrightnessConfig(); }},
             {"Animation", []() { beginLed(); setLedEffectConfig(); }},
-            {"Speed", []() { setLedEffectSpeedConfig(); }},
+            {"Speed", []() { ledPreviewMode(true); setLedEffectSpeedConfig(); ledPreviewMode(false); }},
             {"Back", []() {}}
         };
         int i = loopOptions(entries, MENU_TYPE_SUBMENU, "NEXUS RGB");
@@ -40,7 +37,7 @@ void rgbStudio() {
 }
 #endif
 void statusMenu() {
-    String message = "NEXUS 0.4\n";
+    String message = "NEXUS 0.5\n";
     message += WiFi.status() == WL_CONNECTED ? "WiFi: connected\n" : "WiFi: offline\n";
     message += nexusAiReady() ? "AI: backend attached\n" : "AI: no backend yet\n";
     message += nexusPinConfigured() ? "Boot PIN: enabled" : "Boot PIN: not set";
@@ -56,12 +53,15 @@ void NexusMenu::optionsMenu() {
             {"RGB Studio", rgbStudio},
 #endif
             {"Living OS", nexusDashboard},
+            {"Self diagnostic", nexusDiagnostics},
+            {"Pocket Lab", nexusLab},
+            {"Experiment CSV", nexusExperiment},
             {"NEXUS AI", nexusAiMenu},
             {"Control & links", nexusControlMenu},
             {"Protocols & functions", nexusProtocolMenu},
             {"Science & knowledge", nexusScienceMenu},
-            {"Sound monitor", nexusSoundMenu},
-            {"Update center", nexusUpdateMenu},
+            {"Sound monitor (MIC)", nexusSoundMenu},
+            {"OTA unavailable", nexusUpdateMenu},
             {"NEXUS Settings", nexusSettingsMenu},
             {"System status", statusMenu},
             {"Back", []() {}}

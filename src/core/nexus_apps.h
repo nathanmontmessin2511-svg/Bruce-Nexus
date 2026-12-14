@@ -15,3 +15,6 @@ bool nexusSoundAlertActive();
 // No arbitrary shell, network, radio, or GPIO commands.
 enum class NexusAction : uint8_t { Status, Blue, Cyan, Dim, Normal };
 bool nexusExecuteLocalAction(NexusAction action, String &result);
+void nexusLab();
+void nexusExperiment();
+void nexusDiagnostics();
