@@ -56,7 +56,29 @@ def _merge_bins_callback(target, source, env):
         print("[merge_bin] Missing files, merge aborted:")
         for p in missing:
             print(f" - {p}")
+        if pioenv == "lilygo-t-embed-cc1101":
+            env.Exit(1)
         return
+
+    # PlatformIO reports the whole flash size on this board. Check the
+    # actual factory entry in the generated ESP-IDF partition table instead.
+    if pioenv == "lilygo-t-embed-cc1101":
+        import struct
+        table = part_bin.read_bytes()
+        entries = []
+        for pos in range(0, len(table) - 31, 32):
+            magic, kind, subtype, offset, length = struct.unpack_from("<HBBII", table, pos)
+            if magic != 0x50AA:
+                break
+            if (kind, subtype) == (0, 0):
+                entries.append((offset, length))
+        if entries != [(APP_OFFSET, 0x470000)]:
+            raise RuntimeError("Unexpected NEXUS factory partition layout")
+        used = app_bin.stat().st_size
+        remaining = entries[0][1] - used
+        print(f"[NEXUS] factory image {used} bytes, free {remaining} bytes")
+        if remaining < 0 or used == 0:
+            raise RuntimeError("NEXUS application does not fit the factory slot")
 
     # Quote paths for Windows safety
     def q(p): return f"\"{p}\""
@@ -122,6 +144,8 @@ def _merge_bins_callback(target, source, env):
         except FileNotFoundError:
             size = 0
         print(f"[merge_bin] Success -> {out_bin} ({size} bytes)")
+        if pioenv == "lilygo-t-embed-cc1101" and size != APP_OFFSET + used:
+            raise RuntimeError("Unexpected NEXUS merged image length")
         if ota0_offset:
             if size < (ota0_offset + ota_size):
                 print("[Final bin] Valid bin to upload")
