@@ -27,7 +27,11 @@ struct NexusAiConfig {
 bool nexusAiAttach();
 bool nexusAiReady();
 NexusAiConfig nexusAiReadConfig();
-bool nexusAiTakeRequest(char *output, size_t capacity);
+enum class NexusService : uint8_t {
+    Ask, Health, Quake, Iss, Solar, Sun, Asteroid, Weather, Air, Mac, Play, Mute, Note
+};
+bool nexusAiTakeRequest(char *output, size_t capacity, NexusService &service);
+String nexusCall(NexusService service, const String &payload = "");
 void nexusAiSetState(NexusAiState state);
 void nexusAiPublishReply(const char *text);
 void nexusTranslate();

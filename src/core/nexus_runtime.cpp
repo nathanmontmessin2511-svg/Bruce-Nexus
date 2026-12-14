@@ -22,7 +22,7 @@ std::atomic<NexusAiState> aiState{NexusAiState::Idle};
 std::atomic<bool> backendReady{false};
 std::atomic<uint32_t> replyAt{0};
 QueueHandle_t requests = nullptr, replies = nullptr;
-struct Request { char text[257]; };
+struct Request { NexusService service; char text[257]; };
 struct Reply { char text[769]; };
 String pinRecord;
 bool firstSetup = false;
@@ -273,48 +273,14 @@ void ask(bool translate = false, bool health = false) {
             return;
         }
     }
-    Request request{};
-    prompt.toCharArray(request.text, sizeof(request.text));
-    xQueueReset(replies);
-    nexusBridgeReserve();
-    aiState.store(NexusAiState::Thinking);
-    if (xQueueSend(requests, &request, 0) != pdTRUE) {
-        nexusBridgeRelease();
-        aiState.store(NexusAiState::Idle);
-        displayWarning("Queue busy", true);
-        return;
-    }
-    uint32_t start = millis(), tick = 0;
-    check(EscPress);
-    tft.fillScreen(0x0862);
-    tft.setTextColor(0x6FBA, 0x0862);
-    tft.setTextSize(1);
-    tft.drawCentreString("NEXUS AI    /    HTTPS", tftWidth / 2, 18, 1);
-    tft.drawCentreString("Back: cancel locally", tftWidth / 2, tftHeight - 20, 1);
-    Reply reply{};
-    while (xQueueReceive(replies, &reply, pdMS_TO_TICKS(40)) != pdTRUE) {
-        uint32_t elapsed = millis() - start;
-        if (check(EscPress) || elapsed >= 60000) {
-            nexusBridgeCancel();
-            aiState.store(NexusAiState::Idle);
-            displayTextLine("Closed. Sent requests may be billed.", true);
-            return;
-        }
-        if (elapsed >= tick) {
-            tick = elapsed + 150;
-            tft.fillRect(0, tftHeight / 2 - 12, tftWidth, 28, 0x0862);
-            tft.drawCentreString(
-                String("Waiting  ") + elapsed / 1000 + " s", tftWidth / 2, tftHeight / 2 - 10, 1
-            );
-            tft.fillRect(tftWidth / 2 - 54 + (elapsed / 150 % 10) * 11, tftHeight / 2 + 6, 10, 3, 0x6FBA);
-        }
-    }
+    String result=nexusCall(health?NexusService::Health:NexusService::Ask,prompt);
+    if(!result.length())return;
     if (!health) {
         history[2] = history[1];
         history[1] = history[0];
-        history[0] = reply.text;
+        history[0] = result;
     }
-    viewAnswer(reply.text);
+    viewAnswer(result);
 }
 void readReply() {
     std::vector<Option> v;
@@ -334,6 +300,49 @@ void readReply() {
     loopOptions(v, MENU_TYPE_SUBMENU, "RECENT REPLIES");
 }
 } // namespace
+String nexusCall(NexusService service,const String &prompt){
+    if(nexusIsLocked() || !backendReady.load()){displayWarning("Charger le pont Mac",true);return "";}
+    if(!WiFi.isConnected()){displayWarning("WiFi requis",true);return "";}
+    if(nexusBridgeBusy()||prompt.length()>256){displayWarning("Pont occupe ou texte trop long",true);return "";}
+    Request request{};
+    request.service=service;
+    prompt.toCharArray(request.text, sizeof(request.text));
+    xQueueReset(replies);
+    nexusBridgeReserve();
+    aiState.store(NexusAiState::Thinking);
+    if (xQueueSend(requests, &request, 0) != pdTRUE) {
+        nexusBridgeRelease();
+        aiState.store(NexusAiState::Idle);
+        displayWarning("Queue busy", true);
+        return "";
+    }
+    uint32_t start = millis(), tick = 0;
+    check(EscPress);
+    tft.fillScreen(0x0862);
+    tft.setTextColor(0x6FBA, 0x0862);
+    tft.setTextSize(1);
+    tft.drawCentreString("NEXUS    /    HTTPS", tftWidth / 2, 18, 1);
+    tft.drawCentreString("Back: cancel locally", tftWidth / 2, tftHeight - 20, 1);
+    Reply reply{};
+    while (xQueueReceive(replies, &reply, pdMS_TO_TICKS(40)) != pdTRUE) {
+        uint32_t elapsed = millis() - start;
+        if (check(EscPress) || elapsed >= 60000) {
+            nexusBridgeCancel();
+            aiState.store(NexusAiState::Idle);
+            displayTextLine("Attente fermee / envoi possible", true);
+            return "";
+        }
+        if (elapsed >= tick) {
+            tick = elapsed + 150;
+            tft.fillRect(0, tftHeight / 2 - 12, tftWidth, 28, 0x0862);
+            tft.drawCentreString(
+                String("Waiting  ") + elapsed / 1000 + " s", tftWidth / 2, tftHeight / 2 - 10, 1
+            );
+            tft.fillRect(tftWidth / 2 - 54 + (elapsed / 150 % 10) * 11, tftHeight / 2 + 6, 10, 3, 0x6FBA);
+        }
+    }
+    return String(reply.text);
+}
 void nexusTranslate() { ask(true); }
 bool nexusIsLocked() { return locked.load(); }
 bool nexusPinConfigured() { return !pinRecord.isEmpty(); }
@@ -450,11 +459,12 @@ NexusAiConfig nexusAiReadConfig() {
     if (!config.background) config.wakeEnabled = false;
     return config;
 }
-bool nexusAiTakeRequest(char *output, size_t capacity) {
+bool nexusAiTakeRequest(char *output, size_t capacity,NexusService &service) {
     if (!backendReady.load() || nexusIsLocked() || !output || capacity < 257)
         return false;
     Request request{};
     if (xQueueReceive(requests, &request, 0) != pdTRUE) return false;
+    service=request.service;
     memcpy(output, request.text, sizeof(request.text));
     return true;
 }

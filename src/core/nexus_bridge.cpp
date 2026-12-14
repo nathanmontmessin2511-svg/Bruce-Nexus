@@ -65,7 +65,25 @@ bool loadPairing() {
     return true;
 }
 
-String requestBridge(const char *question, bool health) {
+String requestBridge(const char *question, NexusService service) {
+    static const char *paths[] = {
+        "/ask",
+        "/health",
+        "/earth/quake",
+        "/earth/iss",
+        "/earth/solar",
+        "/earth/sun",
+        "/earth/asteroid",
+        "/earth/weather",
+        "/earth/air",
+        "/mac/status",
+        "/mac/play",
+        "/mac/mute",
+        "/mac/note"
+    };
+    static_assert(sizeof(paths) / sizeof(paths[0]) == int(NexusService::Note) + 1, "Route mismatch");
+    if (unsigned(service) >= sizeof(paths) / sizeof(paths[0])) return "Route invalide";
+    bool readOnly = service != NexusService::Ask && service < NexusService::Play;
     if (WiFi.status() != WL_CONNECTED) return "WiFi disconnected";
     if (time(nullptr) < 1700000000) return "Set clock / sync WiFi time before TLS";
     WiFiClientSecure client;
@@ -75,14 +93,14 @@ String requestBridge(const char *question, bool health) {
     http.setConnectTimeout(8000);
     http.setTimeout(35000);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-    if (!http.begin(client, bridgeUrl + (health ? "/health" : "/ask"))) return "Bridge setup failed";
+    if (!http.begin(client, bridgeUrl + paths[unsigned(service)])) return "Bridge setup failed";
     http.addHeader("Authorization", "Bearer " + bridgeToken);
     if (cancelled.load()) {
         http.end();
         return "";
     }
     int status;
-    if (health) status = http.GET();
+    if (readOnly) status = http.GET();
     else {
         http.addHeader("Content-Type", "text/plain; charset=utf-8");
         status = http.POST(String(question));
@@ -102,11 +120,11 @@ String requestBridge(const char *question, bool health) {
 }
 void worker(void *) {
     char question[257];
+    NexusService service;
     while (true) {
-        if (busy.load() && nexusAiTakeRequest(question, sizeof(question))) {
-            // An empty request is reserved for the health endpoint.
+        if (busy.load() && nexusAiTakeRequest(question, sizeof(question), service)) {
             if (!cancelled.load()) {
-                String result = requestBridge(question, !question[0]);
+                String result = requestBridge(question, service);
                 if (!cancelled.load()) nexusAiPublishReply(result.c_str());
             }
             if (cancelled.load()) nexusAiSetState(NexusAiState::Idle);
