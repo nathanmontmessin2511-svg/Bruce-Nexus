@@ -136,9 +136,11 @@ class Handler(BaseHTTPRequestHandler):
                     http.client.HTTPException, subprocess.SubprocessError):
                 return self.reply(502, "Source indisponible ou format inattendu")
             return self.reply(status, text)
-        if not self.server.key and self.server.answer is ask:
-            return self.reply(200, "Bridge 0.8 / Earth actif / IA desactivee")
-        self.reply(200, "Bridge OK / " + MODEL + " / API non testée")
+        ai = MODEL + " / API non testee" if self.server.key else "IA desactivee"
+        voice_state = ("Whisper pret" if self.server.engine else "Installer Whisper") if self.server.voice_enabled else "OFF"
+        mac_state = "ON" if self.server.mission.allow_mac else "OFF"
+        memory = "3 tours" if self.server.remember else "OFF"
+        self.reply(200, f"Bridge 0.8 / Earth actif\n{ai}\nVoix {voice_state}\nMac {mac_state} / Memoire {memory}")
 
     def audio(self):
         server = self.server

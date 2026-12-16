@@ -46,19 +46,23 @@ class VoiceTest(unittest.TestCase):
 
     @patch("voice.subprocess.run")
     def test_microphone_gate_and_format(self, run):
-        pcm = bytes(192000)
+        pcm = bytes(range(256))*750
         self.assertEqual(self.post("/voice", b"x")[0], 403)
         self.server.voice_enabled = True
         self.assertEqual(self.post("/voice", b"x")[0], 403)
         self.server.engine = ("whisper-cli", "model")
         self.assertEqual(self.post("/voice", b"x", "bad")[0], 401)
         self.assertEqual(self.post("/voice", bytes(16001))[0], 413)
+        self.assertEqual(self.post("/voice", bytes(16000))[0], 502)
         run.assert_not_called()
         run.return_value.stdout = " État du Mac.\n".encode()
         with patch.object(self.server.mission, "act") as act:
             self.assertEqual(self.post("/voice", pcm), (200, b"TXT etat du mac"))
             act.assert_not_called()
         self.answer.assert_not_called()
+        args = run.call_args.args[0]
+        self.assertIn("-otxt", args)
+        self.assertEqual(args[args.index("-of")+1], "-")
         with wave.open(io.BytesIO(run.call_args.kwargs["input"]), "rb") as wav:
             self.assertEqual(wav.getframerate(), 16000)
             self.assertEqual(wav.readframes(96000), pcm)

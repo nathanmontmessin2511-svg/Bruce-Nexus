@@ -1,10 +1,12 @@
 """Local speech processing on the paired Mac. No cloud audio or shell evaluation."""
+from array import array
 import hashlib
 import io
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unicodedata
 import wave
@@ -37,13 +39,21 @@ def normalize(text):
 
 def transcribe(config, pcm):
     cli, model = config
+    samples = array("h", pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples or max(samples) - min(samples) < 40:
+        raise ValueError("Signal trop faible")
     wav = io.BytesIO()
     with wave.open(wav, "wb") as stream:
         stream.setparams((1, 2, 16000, 0, "NONE", "NONE"))
         stream.writeframes(pcm)
-    output = subprocess.run([cli, "-m", model, "-l", "fr", "-nt", "-np", "-f", "-"],
-                            input=wav.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=24, check=True).stdout
+    # Give the decoder context for proper names. This is not a command grammar.
+    args = [cli, "-m", model, "-l", "fr", "-nt", "-np", "-otxt", "-of", "-", "-f", "-",
+            "--prompt", "Bonjour Nexus. Musique. Silence. État du Mac. Note, mon expérience. Explique la science en français."]
+    with tempfile.TemporaryDirectory() as tmp:
+        output = subprocess.run(args, cwd=tmp, input=wav.getvalue(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=24, check=True).stdout
     text = normalize(output.decode())
     if not text or not text.isprintable() or len(text.encode()) > 256 or text.startswith(("[", "(")):
         raise ValueError("Transcription absente ou trop longue")
