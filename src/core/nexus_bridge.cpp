@@ -116,14 +116,23 @@ String requestBridge(const char *question, NexusService service) {
     if (status == 200 && service == NexusService::Speech) {
         int n = http.getSize();
         if (n <= 0 || n > int(primeCapacity) || n % 2) return "Format audio invalide";
-        auto *stream = http.getStreamPtr();
-        stream->setTimeout(2500);
-        uint32_t start = millis();
-        while (primeLength < size_t(n) && !cancelled.load() && millis()-start < 25000) {
-            size_t chunk = std::min(size_t(4096),size_t(n)-primeLength);
-            size_t got = stream->readBytes(primeBuffer+primeLength,chunk);
-            primeLength += got;
-            if (got != chunk) break;
+        // A secure read can return -1 between TLS records. Wait for available
+        // bytes, check cancellation and enforce both idle and absolute deadlines.
+        uint32_t start = millis(), progress = start;
+        while (primeLength < size_t(n) && !cancelled.load() &&
+               millis() - start < 25000 && millis() - progress < 4000) {
+            int available = client.available();
+            if (available <= 0) {
+                if (!client.connected()) break;
+                delay(2);
+                continue;
+            }
+            size_t chunk = std::min(size_t(available), size_t(n) - primeLength);
+            int got = client.read(primeBuffer + primeLength, std::min(size_t(4096), chunk));
+            if (got > 0) {
+                primeLength += size_t(got);
+                progress = millis();
+            } else delay(2);
         }
         if (primeLength == size_t(n) && !cancelled.load()) return "PCM";
         primeErase();
