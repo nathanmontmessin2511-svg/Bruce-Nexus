@@ -16,8 +16,6 @@ mock = r"""
 struct Display: Panel {
     using Panel::drawString;
     void drawString(std::string s,int x,int y,int f){ Panel::drawString(s.c_str(),x,y,f); }
-    void fillSprite(int c){fillScreen(c);}
-    void drawFastHLine(int x,int y,int n,int c){fillRect(x,y,n,1,c);}
     void pushSprite(int,int){}
 } panel, *screen=&panel;
 std::string String(float f,int){char s[32]; snprintf(s,32,"%.1f",f);return s;}

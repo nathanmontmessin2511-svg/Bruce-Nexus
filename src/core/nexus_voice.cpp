@@ -36,12 +36,12 @@ void coreFrame(int peak, size_t count) {
     auto &c = *screen;
     float t = millis() * 0.002f;
     uint16_t color = listening ? 0xd31f : 0x07ff;
-    c.fillSprite(0x0042);
+    c.fillScreen(0x0042);
     c.setTextColor(color, 0x0042);
     c.setTextSize(1);
     c.drawString(listening ? "MIC ACTIF   /   LOCAL" : "VOIX SYNTHETIQUE   /   MAC", 10, 8, 1);
     c.drawString("PRIME AI", 253, 8, 1);
-    c.drawFastHLine(10, 22, 300, 0x1287);
+    c.fillRect(10, 22, 300, 1, 0x1287);
     for (int ring = 0; ring < 7; ring++) {
         float a = t + ring * 0.4488f;
         int px = 0, py = 0;
