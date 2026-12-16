@@ -39,3 +39,20 @@ Les neuf tests Python utilisent HTTPS en boucle locale et des doublures pour les
 La validation physique reste à faire. Commencer à faible volume. Vérifier le passage micro vers haut-parleur sur la broche partagée, la réaction des LED, les autorisations macOS, les alertes prioritaires, la sortie de veille et plusieurs conversations successives. Aucun appel réel à OpenAI n’a été effectué pendant ces tests.
 
 Un essai distinct sous Linux a utilisé le véritable whisper.cpp 1.9.6, le modèle multilingue base vérifié par SHA-256 et cinq phrases françaises synthétisées avec eSpeak, transmises par HTTPS au pont. Les deux commandes « musique » et « état du Mac » ont été reconnues. Le texte de la note, la question et une température comportaient des erreurs. Cet essai sur une voix artificielle ne quantifie pas la précision avec une personne et le micro du T-Embed.
+
+## Installation et vérification du firmware
+
+[Compilation réussie sur GitHub Actions](https://github.com/nathanmontmessin2511-svg/Bruce-Nexus/actions/runs/49913890525) au commit `7b49530` pour `lilygo-t-embed-cc1101`. Les deux sélecteurs de branche utilisaient `nexus-v0.8`. Les ajouts suivants concernent le pont Mac, les tests et la documentation.
+
+- [Télécharger le ZIP du firmware](https://github.com/nathanmontmessin2511-svg/Bruce-Nexus/actions/runs/49913890525/artifacts/17052452698) avant le 17 décembre 2026 à 22 h 59, heure de Paris.
+- [Télécharger le dossier Mac complet](https://github.com/nathanmontmessin2511-svg/Bruce-Nexus/raw/refs/heads/nexus-v0.8/docs/nexus/Nexus-Mac-0.8.zip). Le modèle Whisper est téléchargé séparément par l’installateur.
+
+**Sauvegarder avant de flasher.** Le binaire fusionné peut écraser la zone NVS qui contient le PIN. Si la carte utilise déjà exactement la même table factory, décompresser le paquet Mac et lancer `Extraire.command` sur le ZIP GitHub du firmware. L’extracteur vérifie le fichier et produit à côté de lui `NEXUS-7b49530-application-only-0x10000.bin`. Il ne programme aucun appareil. Cette application seule est destinée à l’adresse `0x10000`, jamais à zéro. Éviter tout effacement intégral. En cas de doute sur la table installée, suspendre la mise à jour.
+
+Contrôles réussis sur le ZIP téléchargé, la table de partitions, la cible ESP32-S3 et l’empreinte interne. L’extracteur refuse un fichier modifié ou une destination déjà présente. L’application occupe 4 617 472 octets et laisse 35 584 octets libres dans la partition factory. RAM statique de 130 096 octets sur 327 680. Le mode vocal alloue en plus un tampon de 960 000 octets en PSRAM.
+
+| Fichier | SHA-256 |
+| --- | --- |
+| Binaire fusionné de 4 683 008 octets | `a7bf44adbd0735206783655a150aea59163a3dc2dea4e806a0e58577db06839a` |
+| Application seule | `b0d5e5b8495c53f23827bf188ce97c315322478779d7b22084a92e1d362b68f9` |
+| Paquet Mac | `bec23f7721375690c0fb367f05648acb83b1074b36e1674bc09216ddee9212d5` |
