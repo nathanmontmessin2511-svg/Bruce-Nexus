@@ -9,6 +9,7 @@
 #include <ctime>
 #include <mbedtls/sha256.h>
 #include <utility>
+#include "nexus_voice.h"
 
 namespace {
 String bridgeUrl, bridgeToken, bridgeCA;
@@ -79,9 +80,9 @@ String requestBridge(const char *question, NexusService service) {
         "/mac/status",
         "/mac/play",
         "/mac/mute",
-        "/mac/note"
+        "/mac/note", "/voice", "/speech", "/memory", "/live"
     };
-    static_assert(sizeof(paths) / sizeof(paths[0]) == int(NexusService::Note) + 1, "Route mismatch");
+    static_assert(sizeof(paths) / sizeof(paths[0]) == int(NexusService::Live) + 1, "Route mismatch");
     if (unsigned(service) >= sizeof(paths) / sizeof(paths[0])) return "Route invalide";
     bool readOnly = service != NexusService::Ask && service < NexusService::Play;
     if (WiFi.status() != WL_CONNECTED) return "WiFi disconnected";
@@ -100,13 +101,34 @@ String requestBridge(const char *question, NexusService service) {
         return "";
     }
     int status;
-    if (readOnly) status = http.GET();
+    if (service == NexusService::Transcribe || service == NexusService::Speech) {
+        if (!primeBuffer || !primeLength || primeLength > (service == NexusService::Speech ? 720u : 192000u))
+            return "Buffer audio invalide";
+        http.addHeader("Content-Type", service == NexusService::Speech ? "text/plain" : "application/octet-stream");
+        status = http.POST(primeBuffer,primeLength);
+        primeErase();
+    } else if (readOnly) status = http.GET();
     else {
         http.addHeader("Content-Type", "text/plain; charset=utf-8");
         status = http.POST(String(question));
     }
     String result;
-    if (status <= 0)
+    if (status == 200 && service == NexusService::Speech) {
+        int n = http.getSize();
+        if (n <= 0 || n > int(primeCapacity) || n % 2) return "Format audio invalide";
+        auto *stream = http.getStreamPtr();
+        stream->setTimeout(2500);
+        uint32_t start = millis();
+        while (primeLength < size_t(n) && !cancelled.load() && millis()-start < 25000) {
+            size_t chunk = std::min(size_t(4096),size_t(n)-primeLength);
+            size_t got = stream->readBytes(primeBuffer+primeLength,chunk);
+            primeLength += got;
+            if (got != chunk) break;
+        }
+        if (primeLength == size_t(n) && !cancelled.load()) return "PCM";
+        primeErase();
+        return "Audio incomplet";
+    } else if (status <= 0)
         result = "Mac unreachable or TLS check failed. Check WiFi, clock, IP, CA and Mac server.";
     else if (status == 429) result = "Rate limit. Try later.";
     else if (http.getSize() < 0 || http.getSize() > 720) result = "Invalid bridge response size";
@@ -127,7 +149,10 @@ void worker(void *) {
                 String result = requestBridge(question, service);
                 if (!cancelled.load()) nexusAiPublishReply(result.c_str());
             }
-            if (cancelled.load()) nexusAiSetState(NexusAiState::Idle);
+            if (cancelled.load()) {
+                primeErase();
+                nexusAiSetState(NexusAiState::Idle);
+            }
             nexusBridgeRelease();
         }
         vTaskDelay(pdMS_TO_TICKS(100));

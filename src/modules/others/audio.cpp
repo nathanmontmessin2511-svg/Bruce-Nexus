@@ -145,6 +145,32 @@ static AudioOutputI2S *createConfiguredAudioOutput() {
     return audioout;
 }
 
+#ifdef T_EMBED_1101
+bool primePlay(int16_t *pcm, size_t count, bool (*frame)(int16_t *, size_t)) {
+    if (isAudioPlaying() || !bruceConfig.soundEnabled || !bruceConfig.soundVolume) return false;
+    _setup_codec_speaker(true);
+    AudioOutputI2S *out = createConfiguredAudioOutput();
+    bool ok = out && out->SetRate(16000) && out->SetChannels(2) && out->begin();
+    uint32_t last = millis();
+    for (size_t i = 0; ok && i < count; ++i) {
+        int16_t pair[2] = {pcm[i], pcm[i]};
+        while (!out->ConsumeSample(pair)) {
+            if (millis()-last > 1200) { ok=false; break; }
+            delay(1);
+        }
+        last = millis();
+        if (i%800 == 799 && !frame(pcm+i-799,i+1)) break;
+    }
+    if (out) {
+        if (ok) out->flush();
+        out->stop();
+        delete out;
+    }
+    _setup_codec_speaker(false);
+    return ok;
+}
+#endif
+
 // Helper to validate file existence
 static bool validateAudioFile(FS *fs, const String &filepath) {
     if (!fs) {

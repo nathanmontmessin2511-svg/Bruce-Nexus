@@ -235,7 +235,9 @@ void aiLedDemo() {
     loopOptions(entries, MENU_TYPE_SUBMENU, "AI LED demo");
 }
 String history[3];
-String style = "Clair et concis";
+bool rememberLocal=true;
+std::atomic<uint8_t> speechLevel{0};
+String style = "Scientifique, humour sec et bienveillant";
 
 void viewAnswer(const String &answer) {
     ScrollableTextArea view("NEXUS AI");
@@ -276,9 +278,7 @@ void ask(bool translate = false, bool health = false) {
     String result=nexusCall(health?NexusService::Health:NexusService::Ask,prompt);
     if(!result.length())return;
     if (!health) {
-        history[2] = history[1];
-        history[1] = history[0];
-        history[0] = result;
+        nexusRemember(result);
     }
     viewAnswer(result);
 }
@@ -326,7 +326,7 @@ String nexusCall(NexusService service,const String &prompt){
     Reply reply{};
     while (xQueueReceive(replies, &reply, pdMS_TO_TICKS(40)) != pdTRUE) {
         uint32_t elapsed = millis() - start;
-        if (check(EscPress) || elapsed >= 60000) {
+        if (check(EscPress) || nexusIsLocked() || isSleeping || isScreenOff || elapsed >= 60000) {
             nexusBridgeCancel();
             aiState.store(NexusAiState::Idle);
             displayTextLine("Attente fermee / envoi possible", true);
@@ -341,6 +341,7 @@ String nexusCall(NexusService service,const String &prompt){
             tft.fillRect(tftWidth / 2 - 54 + (elapsed / 150 % 10) * 11, tftHeight / 2 + 6, 10, 3, 0x6FBA);
         }
     }
+    while(nexusBridgeBusy()) delay(1);
     return String(reply.text);
 }
 void nexusTranslate() { ask(true); }
@@ -480,6 +481,14 @@ void nexusAiPublishReply(const char *text) {
     xQueueOverwrite(replies, &reply);
 }
 
+uint8_t nexusVoiceLevel() { return speechLevel.load(); }
+void nexusVoiceLevelSet(uint8_t level) { speechLevel.store(level); }
+void nexusRemember(const String &answer) {
+    if(!rememberLocal)return;
+    history[2] = history[1];
+    history[1] = history[0];
+    history[0] = answer;
+}
 void nexusAiMenu() {
     while (true) {
         std::vector<Option> entries = {
@@ -488,6 +497,19 @@ void nexusAiMenu() {
             }},
             {"Load / renew pairing", nexusBridgeConnect},
             {"Test connection", [](){ask(false,true);}},
+#ifdef T_EMBED_1101
+            {"Parler / PRIME AI", nexusVoiceMenu},
+            {"Memoire 3 tours / Mac", [](){rememberLocal=true;viewAnswer(nexusCall(NexusService::Memory,"on"));}},
+            {"Oublier / Mac + carte", [](){
+                for(auto &h:history) h="";
+                viewAnswer(nexusCall(NexusService::Memory,"clear"));
+            }},
+            {"Memoire OFF + effacer", [](){
+                rememberLocal=false;
+                for(auto &h:history) h="";
+                viewAnswer(nexusCall(NexusService::Memory,"off"));
+            }},
+#endif
             {"Ask in French", [](){ask();}},
             {"Translate text",nexusTranslate},
             {"Response style",[](){

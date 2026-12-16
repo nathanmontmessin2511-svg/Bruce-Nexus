@@ -15,6 +15,10 @@ bool nexusAiLedEnabled();
 bool nexusAiBluePalette();
 NexusAiState nexusLedAiState();
 void nexusAiMenu();
+void nexusVoiceMenu();
+void nexusRemember(const String &answer);
+uint8_t nexusVoiceLevel();
+void nexusVoiceLevelSet(uint8_t level);
 void nexusSettingsMenu();
 
 // Future, optional assistant backend contract. Attach once before starting a
@@ -28,7 +32,7 @@ bool nexusAiAttach();
 bool nexusAiReady();
 NexusAiConfig nexusAiReadConfig();
 enum class NexusService : uint8_t {
-    Ask, Health, Quake, Iss, Solar, Sun, Asteroid, Weather, Air, Mac, Play, Mute, Note
+    Ask, Health, Quake, Iss, Solar, Sun, Asteroid, Weather, Air, Mac, Play, Mute, Note, Transcribe, Speech, Memory, Live
 };
 bool nexusAiTakeRequest(char *output, size_t capacity, NexusService &service);
 String nexusCall(NexusService service, const String &payload = "");

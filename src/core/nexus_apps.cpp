@@ -49,7 +49,7 @@ void saveSound(){
 }
 String status(){
     int b=getBattery();
-    String s="NEXUS OS 0.7\nBattery: ";
+    String s="NEXUS OS 0.8\nBattery: ";
     s+=b>0?String(b)+"%":"unavailable";
     s+="\nFree heap: "+String(ESP.getFreeHeap()/1024)+" KiB";
     s+="\nCPU: "+String(ESP.getCpuFreqMHz())+" MHz";
@@ -320,7 +320,7 @@ void nexusControlMenu(){
     std::vector<Option> v={
         {"Device control",[](){pickAction("DEVICE CONTROL");}},
         {"Phone link (unavailable)",[](){info("PHONE LINK","Companion iPhone app required. No pairing or remote access implemented.");}},
-        {"Computer link (Mac)",[](){info("COMPUTER LINK","NEXUS > Mission Control > Command Center. Pont Mac V0.7 requis.");}},
+        {"Computer link (Mac)",[](){info("COMPUTER LINK","NEXUS > Mission Control > Command Center. Pont Mac V0.8 requis.");}},
         {"Nexus link (unavailable)",[](){info("NEXUS LINK","Reserved for future owner-paired ESP32 modules. No radio service started.");}},
         {"Digital twin",[](){show("DIGITAL TWIN / LOCAL",status()+"\nExternal devices: not connected");}},
         {"Back",[](){}}
@@ -347,5 +347,5 @@ void nexusScienceMenu(){
     loopOptions(v,MENU_TYPE_SUBMENU,"SCIENCE & KNOWLEDGE");
 }
 void nexusUpdateMenu(){
-    show("UPDATE CENTER","NEXUS 0.7 source prototype\nChannel: nexus-v0.7\nBuild with GitHub Actions.\nOTA unavailable. Factory partition only. No OTA slots or rollback.");
+    show("UPDATE CENTER","NEXUS 0.8 source prototype\nChannel: nexus-v0.8\nBuild with GitHub Actions.\nOTA unavailable. Factory partition only. No OTA slots or rollback.");
 }

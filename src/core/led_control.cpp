@@ -192,7 +192,8 @@ void ledEffectTask(void *) {
                 for (int i = 0; i < LED_COUNT; ++i) {
                     unsigned phase = (now / 90 + (ai == NexusAiState::Reply ? 0 : i * 2)) % 16;
                     leds[i] = color;
-                    leds[i].nscale8_video(35 + (phase < 8 ? phase : 15 - phase) * 28);
+                    uint8_t volume = nexusVoiceLevel();
+                    leds[i].nscale8_video(volume ? volume : 35 + (phase < 8 ? phase : 15 - phase) * 28);
                 }
                 break;
             }

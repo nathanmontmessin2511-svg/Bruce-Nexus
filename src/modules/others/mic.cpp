@@ -945,6 +945,36 @@ cleanup_and_exit:
  * Supports configurable sample rate for better performance
  * Caller must free() the returned buffer
  */
+#ifdef T_EMBED_1101
+// One continuous DMA session. The caller owns the PSRAM and displays the live capture indicator.
+bool primeRecord(int16_t *pcm, size_t &count, bool (*frame)(int16_t *, size_t)) {
+    i2s_chan_handle_t rx = nullptr;
+    i2s_chan_config_t cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    cfg.dma_desc_num = 10;
+    cfg.dma_frame_num = 256;
+    ioExpander.turnPinOnOff(IO_EXP_MIC, HIGH);
+    _setup_codec_mic(true);
+    bool ok = i2s_new_channel(&cfg, nullptr, &rx) == ESP_OK &&
+              micInitChannel(rx, 16000) == ESP_OK && i2s_channel_enable(rx) == ESP_OK;
+    count = 0;
+    while (ok && count < 96000) {
+        size_t got = 0;
+        ok = i2s_channel_read(rx, pcm+count, 1600, &got, 400) == ESP_OK && got == 1600;
+        if (ok) {
+            count += 800;
+            if (!frame(pcm+count-800, count)) break;
+        }
+    }
+    if (rx) {
+        i2s_channel_disable(rx);
+        i2s_del_channel(rx);
+    }
+    _setup_codec_mic(false);
+    ioExpander.turnPinOnOff(IO_EXP_MIC, LOW);
+    return ok;
+}
+#endif
+
 bool mic_capture_samples(
     uint32_t numSamples, uint32_t sampleRate, float gain, int16_t **outSamples, uint32_t *outSampleRate
 ) {
